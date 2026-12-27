@@ -1,0 +1,29 @@
+{
+  "vertices": 34242,
+  "faces": 67654,
+  "method": "Tracked RGB-D \/ TSDF",
+  "metric": true,
+  "frames": 40,
+  "sourceFrames": 40,
+  "registeredFrames": 40,
+  "quality": "balanced",
+  "voxelSize": 0.003000000026077032,
+  "volumeDimensions": [
+    84,
+    120,
+    84
+  ],
+  "measuredDepthSamples": 245179,
+  "verifiedStereoSamples": 0,
+  "verifiedNeuralSamples": 0,
+  "multiViewAgreements": 245178,
+  "neuralFramesEvaluated": 0,
+  "neuralFramesCalibrated": 0,
+  "neuralBackend": "not needed",
+  "neuralEnabled": true,
+  "neuralAddedVoxels": 0,
+  "stereoFrames": 0,
+  "warnings": [
+    "Only observed surfaces are reconstructed; holes and open boundaries can remain."
+  ]
+}

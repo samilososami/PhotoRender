@@ -1,0 +1,11 @@
+MiDaS v2.1 small / EfficientNet-Lite3, official 256x256 mobile model.
+Authors: René Ranftl and colleagues (Intel ISL). License: MIT (adjacent file).
+Project: https://github.com/isl-org/MiDaS
+Model: https://github.com/isl-org/MiDaS/releases/download/v2_1/model_opt.tflite
+SHA-256: 93d871071edff1218973ce25ee27ce95ccd20450c70a55e1b89efa3f5a772cdd
+Reference: Ranftl et al., Towards Robust Monocular Depth Estimation:
+Mixing Datasets for Zero-shot Cross-dataset Transfer (TPAMI, 2022).
+
+Relative inverse depth only. PhotoRender estimates a robust affine calibration from
+measured or triangulated scene samples. Neural pixels never determine a camera pose
+or global scale, and unsupported single-view predictions are not meshed.

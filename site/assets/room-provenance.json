@@ -1,0 +1,13 @@
+{
+  "specimen": "room",
+  "input": "original synthetic RGB-D benchmark, not a physical phone scan",
+  "platform": "PhotoRender Android emulator run",
+  "frames": 24,
+  "vertices": 29763,
+  "faces": 57072,
+  "method": "Tracked RGB-D / TSDF",
+  "sourceAsciiSha256": "54a190b155ed6e452d5286912bd7b4ccd2cd21f73e28d78654b08285d86f6017",
+  "downloadBinarySha256": "4f94cd8f89fc9f46a79741d4365b74a98653cf2319eeda7c34ac7c01cd9a9be3",
+  "evaluationPassed": true,
+  "note": "The binary PLY preserves float32 vertex positions, RGB and all triangular indices; the website normalizes size only in its viewport."
+}

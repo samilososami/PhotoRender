@@ -1,0 +1,7 @@
+PhotoRender — Field Study 01
+
+Forty views of a ceramic vessel. A second study of a room. Both become colored meshes in PhotoRender, a free offline 3D scanner for Android. Capture a subject from overlapping viewpoints, inspect the surface, then export a PLY or GLB you can keep.
+
+The source views in this film are original synthetic RGB-D fixtures. The meshes are genuine exports from PhotoRender running on an Android emulator; the app screens are from that running build. This is a controlled demonstration, not footage of a physical phone scan. Unseen surfaces can remain open, and quality depends on the camera data and capture coverage.
+
+photorender.samilososami.com

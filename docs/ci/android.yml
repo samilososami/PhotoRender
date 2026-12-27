@@ -1,0 +1,38 @@
+name: Android source checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android SDK
+        run: sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Verified local model
+        run: ./scripts/fetch-model.sh
+      - name: Compile and lint
+        run: ./gradlew --no-daemon :app:assembleDebug :app:lintDebug
+      - name: Geometry, capture and private-job tests
+        run: |
+          bash tests/capture/verify.sh
+          bash tests/reconstruction/run.sh
+          bash tests/home/run.sh

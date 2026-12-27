@@ -1,0 +1,13 @@
+{
+  "specimen": "pottery",
+  "input": "original synthetic RGB-D benchmark, not a physical phone scan",
+  "platform": "PhotoRender Android emulator run",
+  "frames": 40,
+  "vertices": 34242,
+  "faces": 67654,
+  "method": "Tracked RGB-D / TSDF",
+  "sourceAsciiSha256": "f890b114fc856f6122fedbd90754529d99ff50c0903a35a6993300585f71e7cb",
+  "downloadBinarySha256": "338cb7c9796fce39c5da874124ce584b3b300ef77794c0da3f8d6e7af1eb12f3",
+  "evaluationPassed": true,
+  "note": "The binary PLY preserves float32 vertex positions, RGB and all triangular indices; the website normalizes size only in its viewport."
+}

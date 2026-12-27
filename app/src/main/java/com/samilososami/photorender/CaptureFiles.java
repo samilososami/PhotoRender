@@ -1,0 +1,107 @@
+package com.samilososami.photorender;
+
+import android.content.Context;
+import android.graphics.ImageFormat;
+import android.graphics.Rect;
+import android.graphics.YuvImage;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.*;
+import java.nio.*;
+import java.nio.file.*;
+import java.util.Locale;
+import java.util.UUID;
+
+/** A JSON sidecar is the frame commit marker. Incomplete writes never become inputs. */
+final class CaptureFiles {
+    final File scan, frames; int maxIndex=0, count=0, tracked=0, depthFrames=0;
+    private static final class Ref {final int index,rotation;final File file;Ref(int i,int r,File f){index=i;rotation=r;file=f;}}
+    private volatile Ref reference;
+    android.graphics.Bitmap referenceImage(){
+        Ref ref=reference;if(ref==null)return null;
+        android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();
+        o.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeFile(ref.file.getPath(),o);
+        o.inJustDecodeBounds=false;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>420)o.inSampleSize*=2;
+        android.graphics.Bitmap bitmap=android.graphics.BitmapFactory.decodeFile(ref.file.getPath(),o);
+        if(bitmap!=null&&ref.rotation!=0){
+            android.graphics.Matrix m=new android.graphics.Matrix();m.postRotate(ref.rotation);
+            android.graphics.Bitmap rotated=android.graphics.Bitmap.createBitmap(bitmap,0,0,bitmap.getWidth(),bitmap.getHeight(),m,true);
+            if(rotated!=bitmap)bitmap.recycle();return rotated;
+        }
+        return bitmap;
+    }
+    CaptureFiles(Context context,String path) throws Exception{
+        if(path==null)throw new IOException("Missing project.");
+        File library=new File(context.getFilesDir(),"scans").getCanonicalFile();
+        scan=new File(path).getCanonicalFile();
+        if(!library.equals(scan.getParentFile())||!scan.isDirectory())throw new IOException("Not a local scan.");
+        frames=new File(scan,"frames").getCanonicalFile();
+        if(!scan.equals(frames.getParentFile())||(!frames.isDirectory()&&!frames.mkdir()))
+            throw new IOException("Cannot open the local capture folder.");
+        File[] files=frames.listFiles();if(files==null)throw new IOException("Cannot read the local capture folder.");
+        for(File f:files){
+            String name=f.getName();
+            if(name.matches("[0-9]{5,8}\\.(jpg|json|depth|conf)")){
+                int index=Integer.parseInt(name.substring(0,name.indexOf('.')));
+                maxIndex=Math.max(maxIndex,index);
+            }
+            if(!name.matches("[0-9]{5,8}\\.json"))continue;
+            String stem=name.substring(0,name.indexOf('.'));
+            if(!new File(frames,stem+".jpg").isFile()||f.length()>3_000_000)continue;
+            try{JSONObject m=new JSONObject(new String(Files.readAllBytes(f.toPath()),java.nio.charset.StandardCharsets.UTF_8));
+                count++; if(m.has("pose"))tracked++;if(m.has("depthFile"))depthFrames++;
+                int i=Integer.parseInt(stem);if(reference==null||i>reference.index)
+                    reference=new Ref(i,m.optInt("displayRotationDegrees",0),new File(frames,stem+".jpg"));
+            }catch(Exception ignored){}
+        }
+    }
+    static final class Sample{
+        int w,h,dw,dh,rotation; long timestamp,depthTimestamp;
+        byte[] nv21,depth,confidence; float[] k,dk,pose,target,points;
+        String sessionId,depthSource; CaptureSignal signal;
+    }
+    private static JSONArray arr(float[] values)throws Exception{
+        JSONArray a=new JSONArray();for(float f:values)a.put((double)f);return a;
+    }
+    synchronized int save(Sample s)throws Exception{
+        if(frames.getUsableSpace()<24_000_000)throw new IOException("Less than 24 MB of storage is free.");
+        String id=String.format(Locale.US,"%05d",++maxIndex);
+        String tmp="."+id+"-"+UUID.randomUUID();
+        File jpg=new File(frames,id+".jpg"),jtmp=new File(frames,tmp+".jpg");
+        File dep=new File(frames,id+".depth"),dtmp=new File(frames,tmp+".depth");
+        File conf=new File(frames,id+".conf"),ctmp=new File(frames,tmp+".conf");
+        File meta=new File(frames,id+".json"),mtmp=new File(frames,tmp+".json");
+        if(jpg.exists()||dep.exists()||conf.exists()||meta.exists())throw new IOException("Frame index already exists.");
+        boolean committed=false;
+        try{
+            try(FileOutputStream o=new FileOutputStream(jtmp)){
+                if(!new YuvImage(s.nv21,ImageFormat.NV21,s.w,s.h,null).compressToJpeg(new Rect(0,0,s.w,s.h),94,o))
+                    throw new IOException("Cannot encode this camera frame.");
+            }
+            JSONObject j=new JSONObject().put("width",s.w).put("height",s.h)
+                .put("sensorTimestampNs",s.timestamp).put("displayRotationDegrees",s.rotation);
+            if(s.k!=null)j.put("intrinsics",arr(s.k));
+            if(s.pose!=null){j.put("pose",arr(s.pose)).put("sessionId",s.sessionId);}
+            if(s.target!=null)j.put("target",arr(s.target));
+            if(s.points!=null&&s.points.length>0){
+                JSONArray all=new JSONArray();
+                for(int i=0;i+3<s.points.length;i+=4){JSONArray a=new JSONArray();for(int k=0;k<4;k++)a.put((double)s.points[i+k]);all.put(a);}
+                j.put("points",all);
+            }
+            if(s.depth!=null){j.put("depthFile",dep.getName()).put("depthWidth",s.dw).put("depthHeight",s.dh)
+                .put("depthIntrinsics",arr(s.dk)).put("depthSource",s.depthSource).put("depthTimestampNs",s.depthTimestamp);
+                Files.write(dtmp.toPath(),s.depth);
+                if(s.confidence!=null){j.put("confidenceFile",conf.getName());Files.write(ctmp.toPath(),s.confidence);}}
+            Files.write(mtmp.toPath(),j.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            // Same-directory POSIX renames. Move the JSON marker last.
+            Files.move(jtmp.toPath(),jpg.toPath(),StandardCopyOption.ATOMIC_MOVE);
+            if(s.depth!=null)Files.move(dtmp.toPath(),dep.toPath(),StandardCopyOption.ATOMIC_MOVE);
+            if(s.confidence!=null)Files.move(ctmp.toPath(),conf.toPath(),StandardCopyOption.ATOMIC_MOVE);
+            Files.move(mtmp.toPath(),meta.toPath(),StandardCopyOption.ATOMIC_MOVE);
+            committed=true;reference=new Ref(maxIndex,s.rotation,jpg);count++;if(s.pose!=null)tracked++;if(s.depth!=null)depthFrames++;
+            return count;
+        }finally{
+            jtmp.delete();dtmp.delete();ctmp.delete();mtmp.delete();if(!committed){jpg.delete();dep.delete();conf.delete();}
+        }
+    }
+}

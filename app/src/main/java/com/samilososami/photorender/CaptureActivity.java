@@ -1,0 +1,305 @@
+package com.samilososami.photorender;
+import android.Manifest;
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.*;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.*;
+import android.widget.*;
+import androidx.activity.ComponentActivity;
+import com.google.ar.core.ArCoreApk;
+import com.google.ar.core.Session;
+import java.util.Locale;
+
+/** Private offline capture. Only an explicit Finish returns RESULT_OK; Back preserves the draft. */
+public final class CaptureActivity extends ComponentActivity implements CaptureFlow.Sink {
+    private static final int PAPER=0xfff2efe9,LIME=0xffc9f96b,ASH=0xffaeb9b0,COAL=0xff111615,LINE=0xff3d4841, SEL=0xff29332a;
+    private static final int PERM=56;
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private FrameLayout cameraLayer,glass,root;private LinearLayout footer,referencePanel;private ImageView referencePhoto;private int referenceToken;
+    private CaptureInstrument reticle,gauge;private TextView modeLabel,status,counter,headline,hint,metric,finish,auto,shutter;
+    private CaptureFlow flow;private CaptureFiles store;private CaptureTracked ar;private CapturePhotos photos;
+    private boolean object,resumed=false,prompt=false,checkedDraft=false,installRequested=false,activeAr=false,checking=false,terminal=false;
+    private boolean freshPhotoPreference=false,cameraRequested=false,cameraFault=false;private int checkGen;
+    private long transientUntil=0,liveTime=0,lastReady=0;private int shownCount;
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);setResult(RESULT_CANCELED);
+        getWindow().setStatusBarColor(COAL);getWindow().setNavigationBarColor(COAL);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        try{
+            store=new CaptureFiles(this,getIntent().getStringExtra("scan_dir"));
+            object=!"room".equals(getIntent().getStringExtra("mode"));shownCount=store.count;
+            flow=new CaptureFlow(store,object,this);build();
+            getOnBackPressedDispatcher().addCallback(this,new androidx.activity.OnBackPressedCallback(true){
+                @Override public void handleOnBackPressed(){leave();}
+            });
+            if(b!=null){freshPhotoPreference=b.getBoolean("photos");installRequested=b.getBoolean("install");}
+        }catch(Exception e){Toast.makeText(this,CaptureFlow.explain(e),Toast.LENGTH_LONG).show();finish();}
+    }
+    private void build(){
+        root=new FrameLayout(this);root.setBackgroundColor(COAL);setContentView(root);
+        LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);root.addView(content,fill());
+        LinearLayout bar=new LinearLayout(this);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setPadding(dp(6),0,dp(9),0);bar.setBackgroundColor(COAL);
+        content.addView(bar,row(-1,53));
+        TextView back=control("‹","Leave capture",false);back.setTextSize(34);back.setOnClickListener(v->leave());bar.addView(back,row(48,48));
+        LinearLayout id=new LinearLayout(this);id.setOrientation(LinearLayout.VERTICAL);id.setGravity(Gravity.CENTER_VERTICAL);
+        modeLabel=label(object?"Object capture":"Room capture",21,PAPER,false);modeLabel.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        id.addView(modeLabel);bar.addView(id,new LinearLayout.LayoutParams(0,-1,1));
+        TextView help=control("Guide","Capture help and camera options",false);help.setTextSize(14);help.setOnClickListener(v->help());bar.addView(help,row(64,46));
+        View line=new View(this);line.setBackgroundColor(LINE);content.addView(line,new LinearLayout.LayoutParams(-1,1));
+        glass=new FrameLayout(this);content.addView(glass,new LinearLayout.LayoutParams(-1,0,1));
+        cameraLayer=new FrameLayout(this);cameraLayer.setBackgroundColor(0xff171c19);glass.addView(cameraLayer,fill());
+        reticle=new CaptureInstrument(this,0,object);glass.addView(reticle,fill());
+        LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);top.setPadding(dp(12),0,dp(12),0);
+        FrameLayout.LayoutParams tl=new FrameLayout.LayoutParams(-1,dp(52),Gravity.TOP);glass.addView(top,tl);
+        status=chip("STARTING");top.addView(status);top.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+        counter=chip(countLabel());top.addView(counter);
+        referencePanel=new LinearLayout(this);referencePanel.setOrientation(LinearLayout.VERTICAL);referencePanel.setPadding(dp(4),dp(4),dp(4),dp(4));referencePanel.setBackground(box(0xe6111615,LINE,3));
+        referencePanel.setVisibility(View.GONE);referencePanel.setContentDescription("Previous view reference. Tap to close.");referencePanel.setOnClickListener(v->toggleReference());
+        referencePhoto=new ImageView(this);referencePhoto.setScaleType(ImageView.ScaleType.FIT_CENTER);referencePhoto.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        referencePanel.addView(referencePhoto,new LinearLayout.LayoutParams(-1,0,1));TextView refCaption=label("LAST VIEW",9,PAPER,true);refCaption.setGravity(Gravity.CENTER);referencePanel.addView(refCaption);
+        FrameLayout.LayoutParams rl=new FrameLayout.LayoutParams(dp(96),dp(118),Gravity.BOTTOM|Gravity.START);rl.setMargins(dp(12),0,dp(12),dp(12));glass.addView(referencePanel,rl);
+        footer=new LinearLayout(this);footer.setOrientation(LinearLayout.VERTICAL);footer.setBackgroundColor(COAL);
+        footer.setPadding(dp(16),dp(10),dp(16),dp(10));content.addView(footer,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout instrument=new LinearLayout(this);instrument.setGravity(Gravity.CENTER_VERTICAL);footer.addView(instrument);
+        gauge=new CaptureInstrument(this,1,object);instrument.addView(gauge,row(52,52));
+        LinearLayout labels=new LinearLayout(this);labels.setPadding(dp(10),0,0,0);labels.setOrientation(LinearLayout.VERTICAL);
+        metric=label("VIEWPOINT GUIDE",10,LIME,true);headline=label("Opening the camera",20,PAPER,false);headline.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        labels.addView(metric);labels.addView(headline);instrument.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
+        hint=label("Keep the subject still.",13,ASH,false);hint.setMinLines(2);hint.setPadding(0,dp(3),0,dp(8));footer.addView(hint);
+        View rule=new View(this);rule.setBackgroundColor(LINE);footer.addView(rule,new LinearLayout.LayoutParams(-1,1));
+        LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL);actions.setPadding(0,dp(9),0,0);footer.addView(actions);
+        auto=control("Auto off","Toggle automatic tracked capture",false);auto.setOnClickListener(v->{
+            if(ar==null){toggleReference();return;}
+            flow.automatic=!flow.automatic;styleAuto();
+            warning(flow.automatic?"Auto is on. Step slowly; views save at new positions.":"Auto is off. Tap Capture for each view.");
+        });
+        shutter=control("Capture","Capture a new viewpoint",true);shutter.setOnClickListener(v->{
+            if(flow.busy()){warning("Finishing the previous view.");return;}
+            if(cameraFault){
+                if(photos!=null){photos.close();photos=null;}
+                cameraFault=false;cameraLayer.removeAllViews();begin();return;
+            }
+            if(ar==null&&photos==null){if(!prompt)begin();return;}
+            flow.shoot();v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        });
+        finish=control("Finish","Finish capture and review",false);finish.setOnClickListener(v->finishCapture());
+        actions.addView(auto,new LinearLayout.LayoutParams(0,dp(48),.82f));
+        LinearLayout.LayoutParams cap=new LinearLayout.LayoutParams(0,dp(50),1.25f);cap.setMargins(dp(8),0,dp(8),0);actions.addView(shutter,cap);
+        actions.addView(finish,new LinearLayout.LayoutParams(0,dp(48),.82f));
+        updateFinish();styleAuto();
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or_,ob)->{
+            boolean compact=getResources().getConfiguration().orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE && (b-t)<dp(550);
+            hint.setMinLines(compact?1:2);
+            footer.setPadding(dp(16),dp(compact?2:10),dp(16),dp(compact?4:10));
+            gauge.getLayoutParams().height=dp(compact?38:52);gauge.getLayoutParams().width=dp(compact?38:52);
+        });
+    }
+    private static FrameLayout.LayoutParams fill(){return new FrameLayout.LayoutParams(-1,-1);}
+    private LinearLayout.LayoutParams row(int w,int h){return new LinearLayout.LayoutParams(w<0?w:dp(w),h<0?h:dp(h));}
+    private int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
+    private TextView label(String s,int size,int color,boolean mono){
+        TextView t=new TextView(this);t.setText(s);t.setTextColor(color);t.setTextSize(TypedValue.COMPLEX_UNIT_SP,size);
+        t.setTypeface(Typeface.create(mono?"monospace":"sans-serif",Typeface.NORMAL));if(mono)t.setLetterSpacing(.035f);return t;
+    }
+    private GradientDrawable box(int bg,int edge,int radius){
+        GradientDrawable g=new GradientDrawable();g.setColor(bg);g.setCornerRadius(dp(radius));if(edge!=0)g.setStroke(dp(1),edge);return g;
+    }
+    private TextView chip(String s){TextView t=label(s,10,PAPER,true);t.setGravity(Gravity.CENTER);t.setPadding(dp(9),dp(6),dp(9),dp(6));t.setBackground(box(0xe5101513,0x77556356,3));return t;}
+    private TextView control(String s,String desc,boolean primary){
+        TextView v=label(s,15,primary?COAL:PAPER,false);v.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));v.setGravity(Gravity.CENTER);
+        v.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);v.setBackground(box(primary?LIME:COAL,primary?0:LINE,5));
+        v.setFocusable(true);v.setClickable(true);v.setContentDescription(desc);
+        v.setAccessibilityDelegate(new View.AccessibilityDelegate(){@Override public void onInitializeAccessibilityNodeInfo(View host,android.view.accessibility.AccessibilityNodeInfo info){
+            super.onInitializeAccessibilityNodeInfo(host,info);info.setClassName("android.widget.Button");
+        }});
+        android.util.TypedValue selectable=new android.util.TypedValue();getTheme().resolveAttribute(android.R.attr.selectableItemBackground,selectable,true);
+        if(selectable.resourceId!=0)v.setForeground(getDrawable(selectable.resourceId));return v;
+    }
+    private String countLabel(){return String.format(Locale.US,"VIEWS  %02d",shownCount);}
+    private void updateFinish(){boolean can=shownCount>=minimum();finish.setTextColor(can?PAPER:ASH);finish.setAlpha(can?1f:.73f);}
+    private int minimum(){return store!=null&&store.depthFrames>=2?2:3;}
+    private void styleAuto(){
+        if(ar==null){auto.setText(referencePanel.getVisibility()==View.VISIBLE?"Hide view":"Last view");auto.setContentDescription("Show or hide the previous camera view for overlap");}
+        else if(referencePanel.getVisibility()==View.VISIBLE){referencePanel.setVisibility(View.GONE);referenceToken++;auto.setText("Auto off");}
+        else {auto.setText(flow.automatic?"Auto on":"Auto off");auto.setContentDescription(flow.automatic?"Turn automatic capture off":"Turn automatic capture on");}
+        auto.setTextColor(flow.automatic?LIME:PAPER);auto.setBackground(box(flow.automatic?SEL:COAL,flow.automatic?LIME:LINE,5));
+    }
+    private void toggleReference(){
+        if(referencePanel.getVisibility()==View.VISIBLE){referenceToken++;referencePanel.setVisibility(View.GONE);styleAuto();return;}
+        if(shownCount==0){warning("Take your first view. You can compare it here as you move.");return;}
+        referencePanel.setVisibility(View.VISIBLE);styleAuto();loadReference();
+    }
+    private void loadReference(){
+        final int request=++referenceToken;
+        new Thread(()->{
+            Bitmap bitmap=store.referenceImage();
+            main.post(()->{if(terminal||referenceToken!=request||referencePanel.getVisibility()!=View.VISIBLE){if(bitmap!=null)bitmap.recycle();return;}
+                if(bitmap==null){referencePanel.setVisibility(View.GONE);warning("The previous view could not be opened.");styleAuto();return;}
+                referencePhoto.setImageBitmap(bitmap);
+            });
+        },"capture-reference").start();
+    }
+    @Override protected void onResume(){super.onResume();resumed=true;if(flow!=null&&!isFinishing())begin();}
+    @Override protected void onPause(){
+        resumed=false;checkGen++;checking=false;if(flow!=null)flow.stop();
+        if(ar!=null&&activeAr){try{ar.pause();}catch(RuntimeException ignored){}activeAr=false;}
+        super.onPause();
+    }
+    @Override protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);out.putBoolean("photos",freshPhotoPreference);out.putBoolean("install",installRequested);
+    }
+    @Override protected void onDestroy(){
+        terminal=true;main.removeCallbacksAndMessages(null);if(photos!=null)photos.close();
+        if(ar!=null){if(activeAr)try{ar.pause();}catch(Exception ignored){}try{ar.close();}catch(Exception ignored){}}
+        if(flow!=null)flow.close();super.onDestroy();
+    }
+    private void begin(){
+        if(!resumed||terminal||prompt||isFinishing()||checking)return;
+        if(!checkedDraft){
+            checkedDraft=true;
+            if(store.tracked>0){prompt=true;
+                new AlertDialog.Builder(this).setTitle("Continue this project?")
+                .setMessage("Your "+shownCount+" saved views are safe. A new tracking pass starts in a separate coordinate system. Reconstruction uses the strongest coherent pass rather than joining unrelated positions.")
+                .setPositiveButton(shownCount>=minimum()?"Use saved views":"Keep saved draft",(d,v)->{prompt=false;if(shownCount>=minimum())finishCapture();else finish();})
+                .setNegativeButton("New pass",(d,v)->{prompt=false;begin();})
+                .setOnCancelListener(d->{prompt=false;finish();}).show();return;}
+        }
+        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
+            if(cameraRequested){denied();return;}
+            cameraRequested=true;requestPermissions(new String[]{Manifest.permission.CAMERA},PERM);return;
+        }
+        if(ar!=null){if(!activeAr)try{ar.resume();activeAr=true;styleAuto();}catch(Exception e){fallback("Tracked camera unavailable. Using photo guidance.");}return;}
+        if(photos!=null)return;
+        if(freshPhotoPreference){startPhotos();return;}
+        if(installRequested){startAR(false);return;}
+        checking=true;final int g=++checkGen;
+        try{
+            ArCoreApk.getInstance().checkAvailabilityAsync(this,a->main.post(()->{
+                if(!resumed||terminal||g!=checkGen)return;checking=false;checkGen++;
+                if(a.isSupported()){
+                    boolean installed=a==ArCoreApk.Availability.SUPPORTED_INSTALLED;
+                    if(installed&&getPreferences(MODE_PRIVATE).getBoolean("arNotice",false)){startAR(true);return;}
+                    methodPrompt(installed);
+                }else{freshPhotoPreference=true;startPhotos();}
+            }));
+            main.postDelayed(()->{if(g==checkGen&&resumed&&!terminal){checking=false;checkGen++;freshPhotoPreference=true;startPhotos();}},3500);
+        }catch(RuntimeException|LinkageError err){checking=false;freshPhotoPreference=true;startPhotos();}
+    }
+    private void methodPrompt(boolean installed){
+        if(!resumed||terminal)return;prompt=true;
+        AlertDialog d=new AlertDialog.Builder(this).setTitle(installed?"Tracked capture":"Enable tracked capture?")
+            .setMessage((installed?"Track camera positions and use AR depth when available.":"Google Play Services for AR must be installed or updated for tracked capture. Photo guide works without it.")
+            +"\n\nThis application runs on Google Play Services for AR (ARCore), which is provided by Google and governed by the Google Privacy Policy.")
+            .setPositiveButton(installed?"Use tracking":"Set up AR",(which,v)->{prompt=false;getPreferences(MODE_PRIVATE).edit().putBoolean("arNotice",true).apply();startAR(true);})
+            .setNegativeButton("Photo guide",(which,v)->{prompt=false;freshPhotoPreference=true;startPhotos();})
+            .setNeutralButton("Privacy policy",null)
+            .setOnCancelListener(which->{prompt=false;freshPhotoPreference=true;startPhotos();}).create();
+        d.setOnShowListener(x->d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
+            try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://policies.google.com/privacy")));}catch(Exception ignored){}
+        }));d.show();
+    }
+    private void startAR(boolean mayInstall){
+        if(!resumed||terminal)return;Session s=null;
+        try{
+            ArCoreApk.InstallStatus ready=ArCoreApk.getInstance().requestInstall(this,mayInstall&&!installRequested);
+            if(ready==ArCoreApk.InstallStatus.INSTALL_REQUESTED){installRequested=true;return;}
+            installRequested=false;flow.beginSource();s=new Session(this);ar=new CaptureTracked(this,s,flow,msg->main.post(()->fallback("Tracking stopped. Photo guide is ready.")));
+            cameraLayer.removeAllViews();cameraLayer.addView(ar.view,fill());ar.resume();activeAr=true;styleAuto();
+        }catch(Exception|LinkageError e){
+            android.util.Log.w("PhotoRenderCapture","AR setup unavailable; using photo guide",e);installRequested=false;if(ar==null&&s!=null)try{s.close();}catch(Exception ignored){}
+            fallback("AR isn't available here. Using photo guidance.");
+        }
+    }
+    private void fallback(String reason){
+        if(terminal||isFinishing())return;
+        if(ar!=null){if(activeAr)try{ar.pause();}catch(Exception ignored){}activeAr=false;try{ar.close();}catch(Exception ignored){}ar=null;}
+        flow.stop();freshPhotoPreference=true;startPhotos();warning(reason);
+    }
+    private void startPhotos(){
+        if(photos!=null||terminal||!resumed)return;
+        cameraLayer.removeAllViews();flow.beginSource();styleAuto();
+        try{
+            photos=new CapturePhotos(this,this,flow,msg->main.post(()->{
+                if(terminal)return;flow.idle("CAMERA OFFLINE","Camera unavailable",msg,false);
+            }));cameraLayer.addView(photos.view,fill());
+            final CapturePhotos starting=photos;final long started=SystemClock.elapsedRealtime();
+            main.postDelayed(()->{if(!terminal&&resumed&&photos==starting&&lastReady<started){
+                flow.idle("CAMERA OFFLINE","No camera frames yet","Close any other camera app, then tap Retry camera.",false);
+            }},12_000);
+            flow.idle("PHOTO GUIDE","Opening photo guide","No positional tracking. Use small steps and overlapping views.",false);
+        }catch(Exception e){flow.idle("CAMERA OFFLINE","Camera unavailable",CaptureFlow.explain(e),false);}
+    }
+    private void denied(){if(prompt||terminal||!resumed)return;prompt=true;
+        new AlertDialog.Builder(this).setTitle("Camera access is off").setMessage("Allow camera access to capture local views. You can still import existing photos from the project.")
+            .setPositiveButton("Open settings",(d,v)->{prompt=false;startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));})
+            .setNegativeButton("Leave capture",(d,v)->{prompt=false;finish();}).setOnCancelListener(d->{prompt=false;finish();}).show();
+    }
+    @Override public void onRequestPermissionsResult(int r,String[] p,int[] result){super.onRequestPermissionsResult(r,p,result);if(r==PERM){
+        if(result.length>0&&result[0]==PackageManager.PERMISSION_GRANTED)main.post(this::begin);else main.post(this::denied);
+    }}
+    @Override public void live(CaptureFlow.State s){
+        main.post(()->{if(terminal||isFinishing()||!resumed)return;liveTime=SystemClock.elapsedRealtime();
+            status.setText(s.status);status.setTextColor(s.tracked?LIME:PAPER);
+            if(!s.metric.isEmpty())lastReady=liveTime;
+            cameraFault="CAMERA OFFLINE".equals(s.status)&&ar==null;
+            shutter.setText(cameraFault?"Retry camera":"Capture");shutter.setContentDescription(cameraFault?"Retry the rear camera":"Capture a new viewpoint");
+            metric.setText(s.metric.isEmpty()?"VIEWPOINT GUIDE":s.metric.toUpperCase(Locale.US));
+            if(liveTime>=transientUntil){headline.setText(s.title);hint.setText(s.detail);}
+            reticle.update(s,shownCount);gauge.update(s,shownCount);
+        });
+    }
+    @Override public void warning(String message){
+        main.post(()->{if(terminal||isFinishing()||!resumed)return;
+            transientUntil=SystemClock.elapsedRealtime()+2100;hint.setText(message);styleAuto();
+        });
+    }
+    @Override public void saved(int total,boolean depth){
+        main.post(()->{if(terminal||isFinishing())return;
+            shownCount=total;counter.setText(countLabel());updateFinish();if(referencePanel.getVisibility()==View.VISIBLE)loadReference();
+            if(resumed){counter.setTextColor(LIME);main.postDelayed(()->counter.setTextColor(PAPER),450);
+                headline.setText(depth?"Depth view saved":"View saved");hint.setText(object?"Keep the object still and step sideways.":"Move along the wall, keeping features in common.");
+                transientUntil=SystemClock.elapsedRealtime()+700;counter.announceForAccessibility("View "+total+" saved");}
+        });
+    }
+    private void help(){
+        if(prompt||terminal)return;flow.stop();styleAuto();prompt=true;
+        boolean tracked=ar!=null;
+        String m=object?"1. Start about 0.5 m or more from a still, matte subject. Use a textured background.\n2. Walk around it at about the same distance. Keep two thirds of the previous view in frame.\n3. Add a higher pass for the top. Move your feet; turning in place or spinning the object breaks the geometry.":"1. Start in one corner with both wall and floor visible.\n2. Walk the perimeter in small steps; overlap the last frame. Do not just pan in place.\n3. Revisit corners from another height. Avoid mirrors and moving people.";
+        m+="\n\n"+(tracked?"The orbit sectors or floor trail reflect actual camera positions, not surface completeness.":"Photo guide saves RGB only. Its overlap hint checks shared image detail; it does not measure pose, depth or coverage.");
+        if(tracked)m+="\n\nDistance is an AR estimate. Room cells are 35 cm on the floor plane; the path measures horizontal travel between saved views.";
+        if(tracked)m+="\n\nTracked mode uses Google Play Services for AR (ARCore), provided by Google and governed by the Google Privacy Policy.";
+        AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle(object?"Object capture guide":"Room capture guide").setMessage(m)
+            .setPositiveButton("Back to camera",(d,v)->prompt=false)
+            .setOnCancelListener(d->prompt=false);
+        if(!tracked)b.setNegativeButton("Check AR support",(d,v)->{prompt=false;if(photos!=null){photos.close();photos=null;}
+            freshPhotoPreference=false;cameraLayer.removeAllViews();begin();});
+        else b.setNegativeButton("Use photo guide",(d,v)->{prompt=false;fallback("Switched to photo guide. New photos have no tracking data.");});
+        b.show();
+    }
+    private void finishCapture(){
+        flow.stop();styleAuto();
+        if(flow.busy()){warning("Wait for this view to finish saving.");return;}
+        int minimum=minimum();if(shownCount<minimum){
+            warning("At least "+minimum+" views are needed. Take "+(minimum-shownCount)+" more.");return;}
+        if(shownCount<(object?18:22)){
+            prompt=true;new AlertDialog.Builder(this).setTitle("Finish with "+shownCount+" views?")
+                .setMessage("More overlapping views usually recover more detail. You can continue now, or review this pass as it is.")
+                .setPositiveButton("Finish pass",(d,v)->{prompt=false;accept();}).setNegativeButton("Keep capturing",(d,v)->{prompt=false;begin();})
+                .setOnCancelListener(d->{prompt=false;begin();}).show();return;}
+        accept();
+    }
+    private void accept(){if(flow.busy()){warning("Wait for this view to finish saving.");return;}flow.stop();setResult(RESULT_OK,new Intent().putExtra("scan_dir",store.scan.getAbsolutePath()));finish();}
+    private void leave(){
+        if(prompt)return;if(flow.busy()){warning("Wait for this view to finish saving.");return;}
+        if(shownCount==0){finish();return;}flow.stop();styleAuto();prompt=true;
+        new AlertDialog.Builder(this).setTitle("Leave capture?").setMessage("Your "+shownCount+" saved views stay in this project as a draft.")
+            .setPositiveButton("Save and leave",(d,v)->{prompt=false;finish();}).setNegativeButton("Stay",(d,v)->prompt=false)
+            .setOnCancelListener(d->prompt=false).show();
+    }
+}

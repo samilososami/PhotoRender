@@ -1,0 +1,22 @@
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+*.log
+qa/
+.private/
+promo/renders/
+site/.vercel/
+.vercel/
+# The verified model is fetched from Intel's official release.
+app/src/main/assets/reconstruction/*.tflite
+tests/qa/
+__pycache__/
+*.partial.mp4
+.env
+.env.*
+*.p12
+*.pass
