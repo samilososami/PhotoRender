@@ -448,6 +448,11 @@ public final class Reconstruction {
       throw new IOException(
           "No usable camera translation. Walk around the subject, not just turn the camera in"
               + " place.");
+    ReconStereoChallenge.Result estimatedChallenge = new ReconStereoChallenge.Result();
+    if (tracked && ReconStereoChallenge.hasDenseEstimates(views)) {
+      note(progress, 28, "Cross-checking estimated depth against photographs");
+      estimatedChallenge = ReconStereoChallenge.check(views, resources.reduced() ? 4 : 6, tick);
+    }
     int stereo = 0;
     for (int k = 0; k < views.size(); k++) {
       View a = views.get(k);
@@ -682,6 +687,9 @@ public final class Reconstruction {
             .put("unlabeledEstimatedDepthSamples", unknownDepthSamples)
             .put("unknownTrackingOriginFrames", unknownOrigin)
             .put("smoothedDepthSamples", obs[SMOOTHED])
+            .put("estimatedDepthChallengeViews", estimatedChallenge.tested)
+            .put("estimatedDepthChallengeVerifiedStereoSamples", estimatedChallenge.verified)
+            .put("estimatedDepthChallengeConflictingViews", estimatedChallenge.conflictingViews)
             .put("verifiedStereoSamples", obs[STEREO])
             .put("verifiedNeuralSamples", obs[NEURAL])
             .put("multiViewAgreements", obs[0])

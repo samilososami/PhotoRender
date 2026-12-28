@@ -106,3 +106,19 @@ Run `tests/reconstruction/run.sh` to reproduce the five-camera orphan rejection,
 The final bounded witness-closure build again reproduced the earlier calibrated synthetic object, room, degraded object, Detail-colour object and real calibrated TUM mesh **byte-for-byte**. Actual Android sparse-eight input remained above the controlled target: **18,315 vertices / 30,956 triangles**, 21,773 stereo and 26 supported neural samples; 99.759% precision and 72.599% visible coverage at 8 mm. The tracked RGB-only 40-view input produced 39,204 vertices / 74,752 triangles, 203,500 stereo and 2,420 supported neural observations, precision 94.283% and coverage 98.818% at 8 mm. The final RGB-only painted object registered 28/36, 49,195 vertices / 97,624 triangles with zero measured depth, 191,714 stereo and 1,313 supported neural samples (283 additional voxels). The external evaluation-only synthetic similarity comparison measured 99.848% precision and 99.987% observed coverage at 12 mm, median 2.205 mm sampled distance. Camera alignment was unchanged. These remain fixture-specific results, and the original photo-only PLY is not scaled to metres.
 
 In the final Android build, the real no-K RGB-only room sequence still registered 9/27 and exported a relative partial mesh (5,988 vertices / 9,358 faces; no measured depth). External evaluation-only observed projection coverage was 23.33%, just 4.174% of all valid withheld sensor pixels within 50 mm and 102 mm median disagreement on overlapping pixels. This confirms the limitation rather than presenting it as a complete room recovery. Both labelled synthetic raw and smoothed-only direct controls retained the 34,242-vertex/67,654-face mesh and provenance separation; smoothed-only retained 245,178 estimated samples and zero measured/neural samples.
+
+
+## Dense estimated-depth contradiction regression (host JVM)
+
+A controlled textured plane at true axial Z=1 m is seen at three calibrated camera centres, separated by 0.12 m. Identical photographs with no supplied depth independently reconstruct a plane at median 1.006 m; before the additional check, providing synthetic, consistently biased Z=2 m automatic depth suppressed stereo and reconstructed a wrong plane at 2 m. The revised production gate runs isolated stereo without using the estimated map as its search prior. The figures below are verified temporary stereo samples, **not fused samples or physical sensor measurements**:
+
+| Controlled inputs | Challenged views | Verified temporary stereo samples | Contradicting views | New render |
+|---|---:|---:|---:|---|
+| Biased depth, textured | 3 | 18,144 | 3 | Rejected before fusion |
+| Matching depth, textured | 3 | 18,144 | 0 | Existing fusion route |
+| Biased depth, textureless | 3 | 0 | 0 | Existing estimated route |
+| Partial 8% estimated support | 3 | 18,144 | 0 | Existing fusion route |
+| Mixed independent reference and biased estimated depth | 2 | 9,792 | 2 | Rejected before fusion |
+| Mixed independent reference and matching estimated depth | 2 | 9,792 | 0 | Existing fusion route |
+
+The desktop tests additionally confirm the raw-only, photo-only and sparse-input bypass, and no mutation of any input depth or support maps. Run `tests/reconstruction/run.sh`. Generate independently textured equivalent Android fixtures with `python3 tests/reconstruction/estimated_depth_challenge.py`. An inconclusive challenge, especially on blank or low-parallax surfaces, is not proof of correct depth. All tests are controlled synthetic data, not an ARCore capture or a report of how often real depth errors occur.

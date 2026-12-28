@@ -32,7 +32,7 @@ public class MainActivity extends Activity {
   static final int HOME = 0, NEW = 1, PROJECT = 2, GUIDE = 3, FRAMES = 4, DAMAGED = 5;
   private int page = HOME, guideReturn = HOME, frameIndex = 0;
   private boolean exampleOpening = false;
-  private String pendingSource, pendingRenderDir, pendingDamagedPly, pendingCaptureDir;
+  private String pendingSource, pendingRenderDir, pendingDamagedPly, pendingCaptureDir, pendingPickDir;
   private String pendingInventoryKey = "", inventoryKey = "";
   private FrameSources inventory;
   private static final ExecutorService INVENTORY = Executors.newSingleThreadExecutor();
@@ -97,6 +97,7 @@ public class MainActivity extends Activity {
       pendingRenderDir = b.getString("pendingRenderDir");
       pendingDamagedPly = b.getString("pendingDamagedPly");
       pendingCaptureDir = b.getString("pendingCaptureDir");
+      pendingPickDir = b.getString("pendingPickDir");
       String path = b.getString(DIR);
       if (path != null)
         try {
@@ -165,6 +166,7 @@ public class MainActivity extends Activity {
     b.putString("pendingRenderDir", pendingRenderDir);
     b.putString("pendingDamagedPly", pendingDamagedPly);
     b.putString("pendingCaptureDir", pendingCaptureDir);
+    b.putString("pendingPickDir", pendingPickDir);
     if (scan != null) b.putString(DIR, scan.getPath());
   }
 
@@ -1398,6 +1400,10 @@ public class MainActivity extends Activity {
   private void pick() {
     if (scan == null) return;
     try {
+      if (pendingPickDir != null) {
+        alert("Photo selection in progress", "Finish or cancel the previous photo selection first.");
+        return;
+      }
       if (isBusy(ProjectStore.read(scan))) return;
       if (PhotoImport.current != null) {
         alert("Import in progress", "Finish importing in the other project first.");
@@ -1409,7 +1415,13 @@ public class MainActivity extends Activity {
               .addCategory(Intent.CATEGORY_OPENABLE)
               .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
               .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-      startActivityForResult(i, PICK);
+      pendingPickDir = scan.getPath();
+      try {
+        startActivityForResult(i, PICK);
+      } catch (Exception failed) {
+        pendingPickDir = null;
+        throw failed;
+      }
     } catch (Exception e) {
       alert("Couldn’t open the photo picker", ProjectStore.message(e));
     }
@@ -1448,22 +1460,39 @@ public class MainActivity extends Activity {
       draw(false);
       return;
     }
-    if (scan == null) return;
-    if (request == PICK && result == RESULT_OK && i != null) {
-      LinkedHashSet<Uri> read = new LinkedHashSet<>();
-      ClipData clip = i.getClipData();
-      if (clip != null)
-        for (int n = 0; n < clip.getItemCount(); n++) {
-          Uri u = clip.getItemAt(n).getUri();
-          if (u != null) read.add(u);
+    if (request == PICK) {
+      String path = pendingPickDir;
+      pendingPickDir = null;
+      try {
+        File target = PhotoPickTarget.resolve(path, result == RESULT_OK && i != null,
+            original -> ProjectStore.checked(this, original));
+        if (target != null) {
+          LinkedHashSet<Uri> read = new LinkedHashSet<>();
+          ClipData clip = i.getClipData();
+          if (clip != null)
+            for (int n = 0; n < clip.getItemCount(); n++) {
+              Uri u = clip.getItemAt(n).getUri();
+              if (u != null) read.add(u);
+            }
+          if (i.getData() != null) read.add(i.getData());
+          if (!read.isEmpty()) {
+            JSONObject j = recover(target);
+            if (ProjectStore.activePublication(target, j) || j.has("captureBaseline")
+                || j.optBoolean("reference") || PhotoImport.current != null)
+              throw new IOException("The original project is busy or unavailable. Select photos again after the operation finishes.");
+            if (!PhotoImport.start(getApplicationContext(), target, new ArrayList<>(read)))
+              throw new IOException("Another project is importing photos. Select them again later.");
+            // Return to the destination the user originally chose rather than silently importing
+            // into a project opened by a notification while the system picker was outstanding.
+            scan = target;
+            page = PROJECT;
+          }
         }
-      if (i.getData() != null) read.add(i.getData());
-      if (!read.isEmpty()
-          && !PhotoImport.start(getApplicationContext(), scan, new ArrayList<>(read)))
-        alert("Importer busy", "Another project is importing photos.");
+      } catch (Exception e) {
+        alert("Couldn’t import selected photos", ProjectStore.message(e));
+      }
+      draw(false);
     }
-    page = PROJECT;
-    draw(false);
   }
 
   private void detail() throws Exception {
