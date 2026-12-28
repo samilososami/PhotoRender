@@ -185,7 +185,7 @@ try:
                 continue
             if j.get("mode") == "object":
                 project = "files/scans/" + path
-                summary = j.get("stage", "")
+                summary = j.get("importFeedback", "")
                 break
         if project and "duplicate ignored" in summary:
             break

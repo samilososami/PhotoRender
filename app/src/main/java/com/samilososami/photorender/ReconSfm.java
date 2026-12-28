@@ -479,8 +479,8 @@ final class ReconSfm implements AutoCloseable {
           double[] pos = f.map[j];
           if (pos == null
               || tracks.getOrDefault(pos, 0) < 3
-              || !seen.add(pos)
-              || residual(f, j, pos) > 2.65) continue;
+              || residual(f, j, pos) > 2.65
+              || !seen.add(pos)) continue;
           shared.a[shared.n++] = j;
         }
         if (shared.n >= 12 && occupied(f, shared) >= 3) {

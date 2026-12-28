@@ -91,3 +91,5 @@ For fixtures generated with an older checkout, `python3 tests/explicit_provenanc
 - `explicit-unknown-depth`: same calibrated synthetic source as the explicit smooth-depth control, but with missing depth provenance. Only estimated support may survive. It must not be counted as measured or independently corroborate neural detail.
 
 Test these with the isolated Android fixture runner. The labels of the generated/physical references are known from their input provenance, not inferred from metadata shape.
+
+`python3 tests/malformed_origin.py` creates three additional synthetic cases whose shared apparent tracking identifiers are JSON boolean, null and number values. The exact requested `tracked:false`, `tracked:null` and `tracked:123` sources must all reject: an identifier must be an actual non-reserved string, never a coercion of corrupted metadata. Run the normal isolated Android fixture runner with expected `error` for these cases.

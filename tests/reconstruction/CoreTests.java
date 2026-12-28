@@ -345,6 +345,12 @@ public final class CoreTests {
         ReconSelection.sessionId("  ") == null
             && ReconSelection.sessionId(null) == null
             && ReconSelection.sessionId("legacy") == null
+            && ReconSelection.sessionId("null") == null
+            && ReconSelection.sessionId("FALSE") == null
+            && ReconSelection.sessionId(Boolean.FALSE) == null
+            && ReconSelection.sessionId(Boolean.TRUE) == null
+            && ReconSelection.sessionId(0) == null
+            && ReconSelection.sessionId(new Object()) == null
             && "A".equals(ReconSelection.sessionId("A")),
         "source inventory never invents a shared origin for unlabeled poses");
 

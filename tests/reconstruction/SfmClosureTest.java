@@ -46,12 +46,26 @@ public class SfmClosureTest {
     }
     check(f.get(3).v.r==null&&f.get(3).v.featureDepth==null,"pruned no features");
   }
+  static void duplicateObservationOrder() throws Exception {
+    for (int badGroup : new int[]{0,2}) {
+      var f=scene(new int[][]{{0,1,0},{0,1},{0,1}});
+      for(int j=badGroup*6;j<badGroup*6+6;j++) f.get(0).xy[j].x += 2.72/150.;
+      check(ReconSfm.verifyRegistered(f,Arrays.asList(0,1,2),()->{})==3,
+          "valid duplicate wins regardless of feature order");
+      for (var c:f) {
+        int n=0;
+        for(float z:c.v.featureDepth)if(z>0)n++;
+        check(n==12,"distinct landmarks retained once");
+      }
+    }
+  }
   public static void main(String[] args)throws Exception{
     for(int i=0;i<8;i++){cascade(i);valid(i);}
+    duplicateObservationOrder();
     var f=scene(new int[][]{{0,1},{0,2},{1,2},{0},{1},{2}});
     int[] ticks={0};try{ReconSfm.verifyRegistered(f,order(6,0),()->{if(++ticks[0]==13)throw new InterruptedIOException("cancel");});throw new AssertionError("cancel swallowed");}
     catch(InterruptedIOException e){check(ticks[0]==13,"second pass cancellation");}
     for(var x:f)check(x.v.featureDepth==null,"cancel before feature publication");
-    System.out.println("PASS: "+checks+" SfM surviving-track closure assertions (8 camera orderings; fixed point, third-witness removal, stable valid core, cancellation).");
+    System.out.println("PASS: "+checks+" SfM surviving-track closure assertions (8 camera orderings; fixed point, third-witness removal, stable valid core, duplicate observation order, cancellation).");
   }
 }

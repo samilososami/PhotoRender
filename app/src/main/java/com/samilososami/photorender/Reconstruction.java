@@ -336,7 +336,7 @@ public final class Reconstruction {
           untracked.add(m);
           continue;
         }
-        m.session = ReconSelection.sessionId(j.optString("sessionId", ""));
+        m.session = ReconSelection.sessionId(j.opt("sessionId"));
         if (m.session == null) {
           m.pose = null;
           untracked.add(m);

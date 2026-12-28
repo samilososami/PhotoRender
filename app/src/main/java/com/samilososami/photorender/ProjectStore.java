@@ -319,6 +319,63 @@ final class ProjectStore {
         && !PROCESS.equals(j.optString("captureProcess"))
         && !d.equals(ReconstructionService.current)
         && !d.equals(PhotoImport.current)) finishCapture(d);
+    if (j.has("importProcess") && !d.equals(PhotoImport.current)
+        && !d.equals(ReconstructionService.current)) finishImport(d, true, false, 0, 0, "");
+  }
+
+  static synchronized void beginImport(File d) throws Exception {
+    JSONObject j = read(d);
+    String status = j.optString("status");
+    if (status.equals("rendering") || status.equals("queued")
+        || d.equals(ReconstructionService.current) || j.has("captureBaseline"))
+      throw new IOException("Wait for the current operation to finish first.");
+    if (j.has("importProcess")) finishImport(d, true, false, 0, 0, "");
+    File[] committed = frames(d);
+    // Keep status and stage untouched until an actual durable source change. In particular,
+    // importing a duplicate must not erase a prior reconstruction error or mark a model stale.
+    patch(d,
+        "importBaseline", committed.length,
+        "importBaselineRevision", FrameRevision.of(committed),
+        "importProcess", PROCESS,
+        "importFeedback", null);
+  }
+
+  static synchronized void finishImport(
+      File d, boolean interrupted, boolean stopped, int duplicates, int skipped, String reason)
+      throws Exception {
+    JSONObject j = read(d);
+    if (!j.has("importProcess")) return;
+    // Do not touch the state of a reconstruction that is currently publishing.
+    if (d.equals(ReconstructionService.current)
+        || Arrays.asList("queued", "rendering").contains(j.optString("status"))) return;
+    ImportRevision.Outcome outcome = ImportRevision.reconcile(
+        j.has("importBaseline") ? j.optInt("importBaseline", -1) : null,
+        j.optString("importBaselineRevision", ""), frames(d), interrupted, stopped,
+        duplicates, skipped, reason);
+    if (outcome.changed) {
+      j.put("status", outcome.status(j.optString("status")));
+      j.put("stage", outcome.stage(j.optString("stage"), hasModel(d)));
+    }
+    j.put("importFeedback", outcome.feedback);
+    j.remove("importBaseline");
+    j.remove("importBaselineRevision");
+    j.remove("importProcess");
+    write(d, j);
+  }
+
+  /** A crash between RGB+JSON publication and this update is covered by the persisted baseline. */
+  static synchronized void importFrameCommitted(File d) {
+    try {
+      JSONObject j = read(d);
+      if (j.has("importBaseline") && d.equals(PhotoImport.current)
+          && !d.equals(ReconstructionService.current)
+          && !Arrays.asList("draft", "queued", "rendering").contains(j.optString("status"))) {
+        patch(d, "status", "draft", "stage", "Source photos changed."
+            + (hasModel(d) ? " Previous model retained." : ""));
+      }
+    } catch (Exception e) {
+      android.util.Log.w("PhotoRender", "Import checkpoint will reconcile on return", e);
+    }
   }
 
   static synchronized void beginCapture(File d) throws Exception {
@@ -355,6 +412,8 @@ final class ProjectStore {
           "draft",
           "stage",
           stage,
+          "importFeedback",
+          null,
           "captureBaseline",
           null,
           "captureBaselineRevision",
@@ -408,7 +467,9 @@ final class ProjectStore {
         "status",
         "draft",
         "stage",
-        "Frame selection updated. Original photos are kept.");
+        "Frame selection updated. Original photos are kept.",
+        "importFeedback",
+        null);
   }
 
   static final class FrameRecord {
@@ -419,7 +480,7 @@ final class ProjectStore {
     FrameRecord(JSONObject data, boolean readable, boolean tracked) {
       this.data = data;
       this.readable = readable;
-      session = tracked ? ReconSelection.sessionId(data.optString("sessionId", "")) : null;
+      session = tracked ? ReconSelection.sessionId(data.opt("sessionId")) : null;
       this.unknownOrigin = tracked && session == null;
       this.tracked = tracked && session != null;
     }

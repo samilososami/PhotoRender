@@ -453,16 +453,6 @@ public class MainActivity extends Activity {
     if (!dir.equals(ReconstructionService.current)) {
       ReconstructionService.restorePublished(dir);
       ProjectStore.recover(dir, j);
-      if (j.has("importProcess") && !ProjectStore.PROCESS.equals(j.optString("importProcess"))) {
-        ProjectStore.patch(
-            dir,
-            "importProcess",
-            null,
-            "stage",
-            "Import interrupted. Completed photos are safe; select any remaining photos again.",
-            "status",
-            "draft");
-      }
       j = ProjectStore.read(dir);
       ProjectStore.cleanupRecoveredScratch(dir);
     }
@@ -1496,6 +1486,13 @@ public class MainActivity extends Activity {
     identity.addView(text("Stored on this device", 13, MUTED, normal));
     body.addView(identity, lp(-1, -2));
     space(body, 22);
+    String importFeedback = j.optString("importFeedback", "");
+    if (!busy && !importFeedback.isEmpty()) {
+      section("LAST IMPORT", "");
+      space(body, 7);
+      desc(body, importFeedback);
+      space(body, 15);
+    }
     File[] frames = ProjectStore.frames(scan);
     File[] selected = SelectedFrames.active(frames, ProjectStore.exclusions(j));
     section(
@@ -2043,6 +2040,8 @@ public class MainActivity extends Activity {
           ProjectStore.PROCESS,
           "percent",
           0,
+          "importFeedback",
+          null,
           "stage",
           "Preparing source frames");
       try {

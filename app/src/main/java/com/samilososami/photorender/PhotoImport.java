@@ -38,11 +38,12 @@ final class PhotoImport {
     ProjectStore.changed(app, d);
     new Thread(
             () -> {
-              int accepted = 0, skipped = 0, duplicates = 0, idx = ProjectStore.nextFrame(d);
+              int skipped = 0, duplicates = 0, idx = ProjectStore.nextFrame(d);
+              boolean checkpoint = false;
               String reason = "";
               try {
-                ProjectStore.patch(
-                    d, "importProcess", ProjectStore.PROCESS, "stage", "Importing selected photos");
+                ProjectStore.beginImport(d);
+                checkpoint = true;
                 File dir = new File(d, "frames");
                 if (!dir.isDirectory() && !dir.mkdirs())
                   throw new IOException("Could not open the frames folder.");
@@ -138,10 +139,10 @@ final class PhotoImport {
                     }
                     Files.move(rgbTemp.toPath(), rgb.toPath(), StandardCopyOption.ATOMIC_MOVE);
                     Files.move(metaTemp.toPath(), meta.toPath(), StandardCopyOption.ATOMIC_MOVE);
-                    importedHashes.add(hash);
                     committed = true;
+                    ProjectStore.importFrameCommitted(d);
+                    importedHashes.add(hash);
                     idx++;
-                    accepted++;
                   } catch (Exception e) {
                     skipped++;
                     idx++;
@@ -160,31 +161,13 @@ final class PhotoImport {
               } catch (Exception e) {
                 reason = ProjectStore.message(e);
               } finally {
-                String summary =
-                    (stop ? "Stopped. " : "")
-                        + accepted
-                        + " photo"
-                        + (accepted == 1 ? "" : "s")
-                        + " imported."
-                        + (duplicates > 0
-                            ? " "
-                                + duplicates
-                                + (duplicates == 1 ? " duplicate" : " duplicates")
-                                + " ignored."
-                            : "")
-                        + (skipped > 0 ? " " + skipped + " skipped." : "")
-                        + (reason.isEmpty() ? "" : " " + reason);
                 try {
-                  JSONObject j = ProjectStore.read(d);
-                  ProjectStore.patch(
-                      d,
-                      "stage",
-                      summary,
-                      "status",
-                      accepted > 0 ? "draft" : j.optString("status", "draft"),
-                      "importProcess",
-                      null);
-                } catch (Exception ignored) {
+                  if (checkpoint)
+                    ProjectStore.finishImport(d, false, stop, duplicates, skipped, reason);
+                  else if (!d.equals(ReconstructionService.current))
+                    ProjectStore.patch(d, "importFeedback", "Import could not start. " + reason);
+                } catch (Exception e) {
+                  android.util.Log.w("PhotoRender", "Import checkpoint will reconcile on reopening", e);
                 }
                 progress = "";
                 current = null;

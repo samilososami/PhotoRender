@@ -5,12 +5,13 @@ import java.util.Map;
 
 /** Resolve a user-selected source without mixing coordinate origins or silently dropping RGB. */
 final class ReconSelection {
-  static String sessionId(String value) {
-    if (value == null) return null;
-    String id = value.trim();
+  static String sessionId(Object value) {
+    if (!(value instanceof String)) return null;
+    String id = ((String) value).trim();
     // A missing label cannot establish a shared coordinate origin. Legacy was the
     // old fallback label, not evidence that these poses came from the same pass.
     return id.isEmpty() || id.equalsIgnoreCase("legacy") || id.equalsIgnoreCase("unknown")
+            || id.equalsIgnoreCase("null") || id.equalsIgnoreCase("true") || id.equalsIgnoreCase("false")
         ? null
         : id;
   }
