@@ -233,6 +233,61 @@ public final class CoreTests {
         "one verified stereo ray and smoothed estimate are not independent corroboration");
   }
 
+  static int[] orphanClosure(int passBudget, boolean pureStereo, boolean reorder) throws Exception {
+    View a = witnessCamera("a", 0),
+        b = witnessCamera("b", .1498),
+        c = witnessCamera("c", .2102),
+        d = witnessCamera("d", -.609),
+        e = witnessCamera("e", .609);
+    point(a, 50, NEURAL);
+    point(b, 43, STEREO);
+    point(c, 39, STEREO);
+    point(d, 81, STEREO);
+    point(e, 19, STEREO);
+    d.z[50 * 101 + 81] = 1.06f;
+    e.z[50 * 101 + 19] = 1.06f;
+    List<View> original = Arrays.asList(a, b, c, d, e);
+    // B sees only D, C sees only E; D/E see neither reciprocal estimate. The neural
+    // candidate sees B/C, but those become orphaned after D/E are rejected.
+    for (View v : original)
+      for (int y = 15; y < 45; y++)
+        for (int x = 15; x < 80; x++) {
+          int i = y * 101 + x;
+          v.z[i] = 1;
+          v.support[i] = (byte) (pureStereo ? STEREO : SENSOR);
+        }
+    List<View> order = reorder ? Arrays.asList(c, e, a, d, b) : original;
+    int[] total = verify(order, () -> {}, passBudget);
+    expect(
+        total[NEURAL] == 0
+            && a.support[50 * 101 + 50] == 0
+            && b.support[50 * 101 + 43] == 0
+            && c.support[50 * 101 + 39] == 0
+            && d.support[50 * 101 + 81] == 0
+            && e.support[50 * 101 + 19] == 0,
+        "multi-hop orphan chain cannot authorize geometry");
+    if (pureStereo) {
+      expect(
+          total[SENSOR] == 0 && total[STEREO] > 1000,
+          "conservative cap fallback retains reciprocal stereo without raw depth");
+      int[] again = verify(order, () -> {}, passBudget);
+      expect(Arrays.equals(total, again), "pure-stereo fallback is stable when verified again");
+    } else {
+      expect(
+          total[SENSOR] == 9750 && total[STEREO] == 0,
+          "orphan pruning preserves measured plane exactly");
+    }
+    return total;
+  }
+
+  static void orphanClosureTests() throws Exception {
+    int[] regular = orphanClosure(32, false, false), forced = orphanClosure(1, false, true);
+    expect(
+        Arrays.equals(regular, forced),
+        "bounded fallback and full closure reject the same orphan chain");
+    orphanClosure(1, true, false);
+  }
+
   static void selection() throws Exception {
     LinkedHashMap<String, Integer> groups = new LinkedHashMap<>();
     groups.put("A", 2);
@@ -289,6 +344,7 @@ public final class CoreTests {
     neural();
     provenance();
     verifiedWitnessPhases();
+    orphanClosureTests();
     selection();
     expect(
         requiredPhotoViews(40) == 10 && requiredPhotoViews(27) == 7 && requiredPhotoViews(3) == 3,

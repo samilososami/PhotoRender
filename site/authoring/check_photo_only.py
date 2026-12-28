@@ -29,7 +29,7 @@ for ctx,w,h in [('webgl',1440,900),('webgl',390,844),('webgl',320,640),('fallbac
   wait(lambda x:bool(el('#sample-status').text));assert b.get_attribute('aria-pressed')=='true'
   assert el('#input-count').text=='36 RGB photos / 28 registered'
   assert el('#scale-row').is_displayed() and el('#scale-kind').text=='Relative units'
-  assert el('#vertex-count').text=='49,162' and el('#face-count').text=='97,544'
+  assert el('#vertex-count').text=='49,195' and el('#face-count').text=='97,624'
   assert 'No camera poses or depth were supplied' in el('#benchmark-copy').text
   assert d.execute_script('return document.documentElement.scrollWidth <= innerWidth')
   with urlopen(el('.lab-link').get_attribute('href')) as rsp: data=rsp.read()

@@ -190,10 +190,14 @@ final class ReconScene {
   private static final class Evidence {
     int agree, free, independentAgree;
     boolean distinct;
+    View witness;
+    int witnessIndex;
 
     void collect(View a, int i, List<View> near, double[] xyz, double[] uv) {
       agree = free = independentAgree = 0;
       distinct = false;
+      witness = null;
+      witnessIndex = -1;
       boolean inferred = a.support[i] == NEURAL;
       a.world(i % a.w, i / a.w, a.z[i], xyz);
       View firstWitness = null;
@@ -209,6 +213,12 @@ final class ReconScene {
         double diff = b.z[j] - uv[2];
         if (Math.abs(diff) <= tol) {
           agree++;
+          if (estimated(a.support[i])
+              && mayWitness(a.support[i], b.support[j])
+              && (witness == null || b.support[j] == SENSOR)) {
+            witness = b;
+            witnessIndex = j;
+          }
           if (independent(b.support[j])) {
             independentAgree++;
             if (inferred) {
@@ -229,6 +239,108 @@ final class ReconScene {
     }
   }
 
+  private static boolean estimated(int kind) {
+    return kind == STEREO || kind == SMOOTHED;
+  }
+
+  private static boolean mayWitness(int source, int other) {
+    return source == STEREO ? independent(other) : other >= STEREO;
+  }
+
+  private static int matchIndex(View a, int i, View b, double[] xyz, double[] uv) {
+    a.world(i % a.w, i / a.w, a.z[i], xyz);
+    b.project(xyz, uv);
+    if (!(uv[2] > 0)) return -1;
+    int j = b.index(uv[0], uv[1]);
+    if (j < 0 || !mayWitness(a.support[i], b.support[j])) return -1;
+    double tol = Math.max(a.metric ? .022 : .004, uv[2] * .075);
+    return Math.abs(b.z[j] - uv[2]) <= tol ? j : -1;
+  }
+
+  /**
+   * Conservative bounded fallback: stable cores are physically witnessed estimates or reciprocally
+   * validated estimated pairs. Growing a candidate only from an already stable witness cannot
+   * create an orphan chain. No raw sensor is needed for reciprocal stereo.
+   */
+  private static void stableSubset(List<View> views, List<List<View>> nearby, Tick tick)
+      throws Exception {
+    int n = views.size();
+    IdentityHashMap<View, Integer> index = new IdentityHashMap<>();
+    BitSet[] safe = new BitSet[n], stable = new BitSet[n];
+    Evidence e = new Evidence();
+    double[] xyz = new double[3], uv = new double[3], back = new double[3], bp = new double[3];
+    for (int k = 0; k < n; k++) {
+      View a = views.get(k);
+      index.put(a, k);
+      safe[k] = new BitSet(a.n);
+      stable[k] = new BitSet(a.n);
+      tick.run();
+      for (int i = 0; i < a.n; i++) {
+        if ((i & 4095) == 0) tick.run();
+        if (!estimated(a.support[i])) continue;
+        e.collect(a, i, nearby.get(k), xyz, uv);
+        // No unresolved free-space conflict enters the conservative stable subset.
+        if (e.free == 0 && !e.reject(a.support[i])) safe[k].set(i);
+      }
+    }
+    for (int k = 0; k < n; k++) {
+      View a = views.get(k);
+      tick.run();
+      int seen = 0;
+      for (int i = safe[k].nextSetBit(0); i >= 0; i = safe[k].nextSetBit(i + 1)) {
+        if ((seen++ & 2047) == 0) tick.run();
+        for (View b : nearby.get(k)) {
+          int j = matchIndex(a, i, b, xyz, uv);
+          if (j < 0) continue;
+          int bi = index.get(b);
+          if (b.support[j] == SENSOR) {
+            stable[k].set(i);
+            break;
+          }
+          if (!safe[bi].get(j) || !nearby.get(bi).contains(a)) continue;
+          if (matchIndex(b, j, a, back, bp) != i) continue;
+          // Both estimates have zero contrary evidence and explicitly witness each other.
+          stable[k].set(i);
+          stable[bi].set(j);
+          break;
+        }
+      }
+    }
+    for (int pass = 0; pass < 4; pass++) {
+      BitSet[] next = new BitSet[n];
+      int added = 0;
+      for (int k = 0; k < n; k++) {
+        tick.run();
+        View a = views.get(k);
+        next[k] = (BitSet) stable[k].clone();
+        int seen = 0;
+        for (int i = safe[k].nextSetBit(0); i >= 0; i = safe[k].nextSetBit(i + 1)) {
+          if ((seen++ & 2047) == 0) tick.run();
+          if (stable[k].get(i)) continue;
+          for (View b : nearby.get(k)) {
+            int j = matchIndex(a, i, b, xyz, uv);
+            if (j < 0) continue;
+            if (b.support[j] == SENSOR || stable[index.get(b)].get(j)) {
+              next[k].set(i);
+              added++;
+              break;
+            }
+          }
+        }
+      }
+      stable = next;
+      if (added == 0) break;
+    }
+    for (int k = 0; k < n; k++) {
+      tick.run();
+      View a = views.get(k);
+      for (int i = 0; i < a.n; i++) {
+        if ((i & 4095) == 0) tick.run();
+        if (estimated(a.support[i]) && !stable[k].get(i)) a.support[i] = 0;
+      }
+    }
+  }
+
   /**
    * Validate measured/stereo/estimated depth first, then neural candidates using only retained
    * direct observations. No prediction can count a witness that was rejected by the same run. Each
@@ -236,6 +348,12 @@ final class ReconScene {
    * valid without a raw depth sensor and view iteration order cannot affect decisions.
    */
   static int[] verify(List<View> views, Tick tick) throws Exception {
+    return verify(views, tick, 32);
+  }
+
+  // Package-private budget ablation for deterministic host regression tests only.
+  static int[] verify(List<View> views, Tick tick, int directPassBudget) throws Exception {
+    int maxPasses = Math.max(1, Math.min(32, directPassBudget));
     ArrayList<byte[]> keep = new ArrayList<>();
     ArrayList<List<View>> nearby = new ArrayList<>();
     int[] totals = new int[5];
@@ -260,6 +378,92 @@ final class ReconScene {
     }
     for (int k = 0; k < views.size(); k++)
       System.arraycopy(keep.get(k), 0, views.get(k).support, 0, views.get(k).n);
+
+    // Monotone orphan-direct closure. Measured physical depth remains
+    // governed by the original simultaneous direct decision; only stereo/smoothed estimates
+    // can disappear here. Reciprocal stereo remains a valid fixed point without raw depth.
+    boolean estimates = false;
+    for (View a : views)
+      for (byte b : a.support)
+        if (b == STEREO || b == SMOOTHED) {
+          estimates = true;
+          break;
+        }
+    if (estimates) {
+      boolean stable = false;
+      // Cache one sufficient retained witness only when there was no free-space conflict.
+      // It stays sufficient while the chosen sample remains retained; removal cannot create a
+      // new conflict. This avoids reprojecting millions of already-stable estimates on each pass.
+      IdentityHashMap<View, Integer> ids = new IdentityHashMap<>();
+      int[][] anchor = new int[views.size()][];
+      boolean[] active = new boolean[views.size()];
+      Runtime heap = Runtime.getRuntime();
+      long headroom = heap.maxMemory() - heap.totalMemory() + heap.freeMemory();
+      // Cache is an optimization, never a requirement for validation. Leave most heap
+      // headroom available for fusion and bound it to 16 MiB even on larger devices.
+      long cacheBudget = Math.max(0, Math.min(16L * 1024 * 1024, headroom / 4));
+      for (int k = 0; k < views.size(); k++) {
+        tick.run();
+        View a = views.get(k);
+        ids.put(a, k);
+        for (byte b : a.support)
+          if (estimated(b)) {
+            active[k] = true;
+            break;
+          }
+        long bytes = 4L * a.n;
+        if (active[k] && bytes <= cacheBudget) {
+          anchor[k] = new int[a.n];
+          Arrays.fill(anchor[k], -1);
+          cacheBudget -= bytes;
+        }
+      }
+      // Current capture bounds are at most 64 views at 256² pixels; 20 bits safely
+      // encode a raster index without allocating individual witness objects.
+      final int shift = 20, mask = (1 << shift) - 1;
+      for (int pass = 0; pass < maxPasses; pass++) {
+        int removed = 0;
+        for (int k = 0; k < views.size(); k++) {
+          tick.run();
+          View a = views.get(k);
+          List<View> near = nearby.get(k);
+          byte[] valid = keep.get(k);
+          if (!active[k]) continue;
+          System.arraycopy(a.support, 0, valid, 0, a.n);
+          for (int i = 0; i < a.n; i++) {
+            if ((i & 4095) == 0) tick.run();
+            int kind = a.support[i];
+            if (!estimated(kind)) continue;
+            int code = anchor[k] == null ? -1 : anchor[k][i];
+            if (code >= 0) {
+              View b = views.get(code >>> shift);
+              int j = code & mask;
+              if (mayWitness(kind, b.support[j])) continue;
+            }
+            e.collect(a, i, near, xyz, uv);
+            if (e.reject(kind)) {
+              valid[i] = 0;
+              removed++;
+              if (anchor[k] != null) anchor[k][i] = -1;
+            } else if (anchor[k] != null) {
+              if (e.free == 0
+                  && e.witness != null
+                  && e.witnessIndex <= mask
+                  && ids.get(e.witness) < 2048)
+                anchor[k][i] = (ids.get(e.witness) << shift) | e.witnessIndex;
+              else anchor[k][i] = -1;
+            }
+          }
+        }
+        if (removed == 0) {
+          stable = true;
+          break;
+        }
+        for (int k = 0; k < views.size(); k++)
+          if (active[k]) System.arraycopy(keep.get(k), 0, views.get(k).support, 0, views.get(k).n);
+      }
+      if (!stable) stableSubset(views, nearby, tick);
+    }
 
     // Phase 2: count evidence only from the retained support masks. Positive neural
     // admission now requires two independently retained, distinct viewing directions.

@@ -3,7 +3,7 @@
 Use **only** after root installs the desired debug build and grants the dedicated PhotoRenderQA emulator. The four named projects are synthetic UI fixtures; they exist solely to check admission. They must never be shown as scans from a real camera.
 
 Prepare fixture projects without a device:
-    
+
     python3 tests/capture/prepare_pass_gate_fixtures.py qa/capture-gate-fixtures-b12
     bash -n tests/capture/inject_pass_gate_fixtures.sh
 
@@ -15,7 +15,7 @@ After exclusive grant:
     mkdir -p "$QA_OUT"
 
 Open each named fixture by launching the normal project page:
-    
+
     qa_device shell am start -n "$PKG/.MainActivity" -a photorender.OPEN --es scan_dir "/data/user/0/$PKG/files/scans/EXACT_UUID"
 
 Use current UI labels or XML-confirmed coordinates; if UI dump does not produce current XML, use unaltered screenshots and retry only as needed. Never rely on stale screenshot.
