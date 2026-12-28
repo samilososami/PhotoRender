@@ -30,14 +30,16 @@ public class MainActivity extends Activity {
       ACID = 0xffc9f96b,
       ALERT = 0xffffb29d;
   static final String DIR = "scan_dir";
-  static final int PICK = 7201, CAPTURE = 7202, NOTIFY = 7203;
-  static final int HOME = 0, NEW = 1, PROJECT = 2, GUIDE = 3, FRAMES = 4;
+  static final int PICK = 7201, CAPTURE = 7202, NOTIFY = 7203, RESCUE_PLY = 7204;
+  static final int HOME = 0, NEW = 1, PROJECT = 2, GUIDE = 3, FRAMES = 4, DAMAGED = 5;
   private int page = HOME, guideReturn = HOME, frameIndex = 0;
   private boolean exampleOpening = false;
-  private String pendingSource, pendingRenderDir;
+  private String pendingSource, pendingRenderDir, pendingDamagedPly;
   private String pendingInventoryKey = "", inventoryKey = "";
   private FrameSources inventory;
   private static final ExecutorService INVENTORY = Executors.newSingleThreadExecutor();
+  private static final ExecutorService RESCUE_IO = Executors.newSingleThreadExecutor();
+  private static volatile String localRescuePath = "";
   private File scan;
   private String formName = "", formMode = "object", formQuality = "balanced";
   private boolean watching = false, resumed = false, prompting = false;
@@ -59,10 +61,12 @@ public class MainActivity extends Activity {
       new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
-          if (!resumed || (page != PROJECT && page != HOME)) return;
+          if (!resumed || (page != PROJECT && page != HOME && page != DAMAGED)) return;
           String path = i.getStringExtra(DIR);
-          if (page == PROJECT && scan != null && path != null && !scan.getPath().equals(path))
-            return;
+          if ((page == PROJECT || page == DAMAGED)
+              && scan != null
+              && path != null
+              && !scan.getPath().equals(path)) return;
           if (page == HOME && path != null && libraryStatus.containsKey(path)) {
             try {
               File d = ProjectStore.checked(MainActivity.this, path);
@@ -93,10 +97,14 @@ public class MainActivity extends Activity {
       prompting = b.getBoolean("prompting");
       pendingSource = b.getString("pendingSource");
       pendingRenderDir = b.getString("pendingRenderDir");
+      pendingDamagedPly = b.getString("pendingDamagedPly");
       String path = b.getString(DIR);
       if (path != null)
         try {
-          scan = ProjectStore.checked(this, path);
+          scan =
+              page == DAMAGED
+                  ? ProjectStore.checkedDamaged(this, path)
+                  : ProjectStore.checked(this, path);
         } catch (Exception e) {
           page = HOME;
         }
@@ -156,6 +164,7 @@ public class MainActivity extends Activity {
     b.putBoolean("prompting", prompting);
     b.putString("pendingSource", pendingSource);
     b.putString("pendingRenderDir", pendingRenderDir);
+    b.putString("pendingDamagedPly", pendingDamagedPly);
     if (scan != null) b.putString(DIR, scan.getPath());
   }
 
@@ -324,6 +333,12 @@ public class MainActivity extends Activity {
         case FRAMES:
           sourceViewer();
           break;
+        case DAMAGED:
+          if (scan == null) {
+            page = HOME;
+            home();
+          } else damagedProject();
+          break;
         case PROJECT:
           if (scan == null) {
             page = HOME;
@@ -473,15 +488,16 @@ public class MainActivity extends Activity {
 
   private void home() throws Exception {
     libraryStatus.clear();
+    ProjectStore.cleanupAbandonedRescues(this);
     List<File> dirs = ProjectStore.list(this);
     ArrayList<Record> rows = new ArrayList<>();
-    int broken = 0;
+    ArrayList<File> broken = new ArrayList<>();
     for (File d : dirs) {
       try {
         JSONObject record = recover(d);
         if (!record.optBoolean("reference")) rows.add(new Record(d, record));
       } catch (Exception e) {
-        broken++;
+        if (!ExampleScan.ID.equals(d.getName())) broken.add(d);
       }
     }
     rows.sort((a, b) -> Long.compare(b.j.optLong("created"), a.j.optLong("created")));
@@ -493,7 +509,7 @@ public class MainActivity extends Activity {
     space(body, 8);
     desc(body, "Turn overlapping photos into a 3D model.");
     space(body, 17);
-    if (rows.isEmpty()) {
+    if (rows.isEmpty() && broken.isEmpty()) {
       OrbitPlate art = new OrbitPlate(this);
       body.addView(art, lp(-1, getResources().getConfiguration().orientation == 2 ? 155 : 178));
       space(body, 13);
@@ -506,19 +522,341 @@ public class MainActivity extends Activity {
     line(body);
     if (rows.isEmpty()) {
       space(body, 19);
-      body.addView(text("No scans yet", 20, WHITE, heavy));
+      body.addView(
+          text(broken.isEmpty() ? "No scans yet" : "No readable projects", 20, WHITE, heavy));
       space(body, 6);
       desc(body, "Start a scan with your camera, or import photos you’ve already taken.");
     } else for (Record r : rows) projectRow(r);
-    if (broken > 0) {
-      space(body, 14);
+    if (!broken.isEmpty()) {
+      space(body, 24);
+      section("WORKSPACES NEED ATTENTION", String.format(Locale.ROOT, "%02d LOCAL", broken.size()));
+      space(body, 9);
       desc(
           body,
-          broken
-              + " unreadable project record"
-              + (broken == 1 ? "" : "s")
-              + ". Source folders were left untouched.");
+          "Unreadable records are still stored here. Review one to recover a copy or remove it.");
+      space(body, 10);
+      line(body);
+      broken.sort(Comparator.comparing(File::getName));
+      for (File d : broken) damagedRow(d);
     }
+  }
+
+  private String shortWorkspace(File d) {
+    String id = d.getName();
+    return id.substring(0, Math.min(8, id.length()));
+  }
+
+  private void damagedRow(File d) {
+    LinearLayout item = row();
+    pad(item, 0, 15, 0, 15);
+    action(
+        item,
+        CARBON,
+        0,
+        3,
+        () -> {
+          scan = d;
+          go(DAMAGED);
+        });
+    File[] frames = ProjectStore.frames(d);
+    item.addView(thumb(frames.length > 0 ? frames[0] : null, "object"), lp(60, 60));
+    gap(item, 13);
+    LinearLayout words = col();
+    words.addView(text("Damaged workspace · " + shortWorkspace(d), 17, WHITE, heavy));
+    space(words, 5);
+    words.addView(
+        text(
+            frames.length
+                + " saved frame records"
+                + (WorkspaceRescue.hasSavedPly(d) ? " · stored model" : ""),
+            13,
+            MUTED,
+            normal));
+    expand(item, words);
+    gap(item, 8);
+    item.addView(text("›", 25, ALERT, normal));
+    body.addView(item, lp(-1, -2));
+    line(body);
+  }
+
+  private void damagedProject() throws Exception {
+    File d = ProjectStore.checkedDamaged(this, scan.getPath());
+    header("Library", () -> go(HOME));
+    space(body, 18);
+    section("LOCAL RECOVERY", shortWorkspace(d).toUpperCase(Locale.ROOT));
+    space(body, 10);
+    title("Damaged workspace");
+    space(body, 10);
+    desc(
+        body,
+        "PhotoRender could not read or finish recovering this project record. Your saved files have"
+            + " not been deleted.");
+    space(body, 18);
+    line(body);
+    space(body, 14);
+    File[] frames = ProjectStore.frames(d);
+    body.addView(text(frames.length + " saved frame records", 20, WHITE, heavy));
+    space(body, 5);
+    desc(
+        body,
+        WorkspaceRescue.hasSavedPly(d)
+            ? "A stored model file is present."
+            : "No saved PLY model was found.");
+    space(body, 8);
+    desc(body, "Workspace ID: " + d.getName());
+    space(body, 14);
+    if (WorkspaceRescue.marker(d)) {
+      desc(
+          body,
+          "An unfinished model publication is present. Recovery saves those model files separately"
+              + " and does not present them as a completed result.");
+      space(body, 12);
+    }
+    if (d.getPath().equals(localRescuePath) || ProjectStore.rescueBusy(d)) {
+      body.addView(text("Local operation in progress", 18, ACID, heavy));
+      space(body, 6);
+      desc(
+          body,
+          "Wait until the current operation finishes. No original workspace is removed"
+              + " automatically.");
+      return;
+    }
+    body.addView(call("Recover as new draft", true, () -> rescueDialog(d)), lp(-1, -2));
+    space(body, 8);
+    desc(
+        body,
+        "Create a new project from saved files. Choose a name and subject. The original workspace"
+            + " and its damaged record remain unchanged; a backup of the record is kept in the"
+            + " copy.");
+    if (WorkspaceRescue.hasSavedPly(d)) {
+      space(body, 14);
+      body.addView(call("Save stored PLY file", false, () -> chooseDamagedPly(d)), lp(-1, -2));
+      space(body, 7);
+      desc(
+          body,
+          "Save the stored geometry bytes using the Android document picker. The copy is not"
+              + " repaired or verified for accuracy.");
+    }
+    space(body, 24);
+    line(body);
+    space(body, 14);
+    body.addView(
+        call("Delete damaged workspace", false, () -> confirmDamagedDelete(d)), lp(-1, -2));
+    space(body, 8);
+    desc(
+        body,
+        "Only this original workspace is removed, permanently. Recover a copy first if you need its"
+            + " files.");
+  }
+
+  private void rescueDialog(File d) {
+    LinearLayout fields = col();
+    pad(fields, 22, 6, 22, 10);
+    EditText name = new EditText(this);
+    name.setSingleLine(true);
+    name.setFilters(new InputFilter[] {new InputFilter.LengthFilter(80)});
+    name.setText("Recovered scan · " + shortWorkspace(d));
+    name.setContentDescription("Recovered project name");
+    fields.addView(name, lp(-1, -2));
+    space(fields, 12);
+    desc(fields, "Choose the subject of these saved views:");
+    space(fields, 6);
+    RadioGroup modes = new RadioGroup(this);
+    modes.setOrientation(RadioGroup.VERTICAL);
+    RadioButton object = new RadioButton(this);
+    object.setId(View.generateViewId());
+    object.setText("Object");
+    object.setMinHeight(dp(48));
+    RadioButton room = new RadioButton(this);
+    room.setId(View.generateViewId());
+    room.setText("Room");
+    room.setMinHeight(dp(48));
+    modes.addView(object);
+    modes.addView(room);
+    fields.addView(modes, lp(-1, -2));
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("Recover a copy")
+            .setView(fields)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Recover copy", null)
+            .create();
+    dialog.setOnShowListener(
+        x ->
+            dialog
+                .getButton(-1)
+                .setOnClickListener(
+                    v -> {
+                      String n = name.getText().toString().trim();
+                      int checked = modes.getCheckedRadioButtonId();
+                      if (n.isEmpty()) {
+                        name.setError("Enter a name");
+                        return;
+                      }
+                      if (checked != object.getId() && checked != room.getId()) {
+                        Toast.makeText(this, "Choose Object or Room", Toast.LENGTH_SHORT).show();
+                        return;
+                      }
+                      dialog.dismiss();
+                      recoverDamaged(d, n, checked == object.getId() ? "object" : "room");
+                    }));
+    dialog.show();
+  }
+
+  private void recoverDamaged(File d, String name, String mode) {
+    if (!localRescuePath.isEmpty() || ProjectStore.rescueBusy(d)) {
+      alert("Workspace busy", "Wait for the current local operation to finish.");
+      return;
+    }
+    localRescuePath = d.getPath();
+    draw(true);
+    Context app = getApplicationContext();
+    RESCUE_IO.execute(
+        () -> {
+          try {
+            File rescued = ProjectStore.rescueCopy(app, d.getPath(), name, mode);
+            localRescuePath = "";
+            ProjectStore.changed(app, d);
+            ProjectStore.changed(app, rescued);
+            runOnUiThread(
+                () -> {
+                  if (isDestroyed() || isFinishing()) return;
+                  if (page == DAMAGED && d.equals(scan)) {
+                    scan = rescued;
+                    go(PROJECT);
+                  } else
+                    Toast.makeText(this, "Recovered copy saved in your library", Toast.LENGTH_LONG)
+                        .show();
+                });
+          } catch (Exception e) {
+            localRescuePath = "";
+            ProjectStore.changed(app, d);
+            runOnUiThread(
+                () -> {
+                  if (isDestroyed() || isFinishing()) return;
+                  if (page == DAMAGED && d.equals(scan)) draw(true);
+                  alert(
+                      "Couldn’t recover a copy",
+                      ProjectStore.message(e) + " The original workspace was not deleted.");
+                });
+          }
+        });
+  }
+
+  private void chooseDamagedPly(File d) {
+    if (ProjectStore.rescueBusy(d) || !localRescuePath.isEmpty()) {
+      alert("Workspace busy", "Wait for the current local operation to finish.");
+      return;
+    }
+    try {
+      pendingDamagedPly = d.getPath();
+      Intent intent =
+          new Intent(Intent.ACTION_CREATE_DOCUMENT)
+              .setType("application/octet-stream")
+              .addCategory(Intent.CATEGORY_OPENABLE)
+              .putExtra(Intent.EXTRA_TITLE, "Recovered-" + shortWorkspace(d) + ".ply");
+      startActivityForResult(intent, RESCUE_PLY);
+    } catch (Exception e) {
+      pendingDamagedPly = null;
+      alert("Couldn’t open destination picker", ProjectStore.message(e));
+    }
+  }
+
+  private void saveDamagedPly(String path, Uri destination) {
+    try {
+      File d = ProjectStore.checkedDamaged(this, path);
+      if (ProjectStore.rescueBusy(d) || !localRescuePath.isEmpty()) {
+        alert("Workspace busy", "Wait for the current local operation to finish.");
+        return;
+      }
+      localRescuePath = d.getPath();
+      draw(true);
+      Context app = getApplicationContext();
+      RESCUE_IO.execute(
+          () -> {
+            try {
+              ProjectStore.exportDamagedPly(app, path, destination);
+              localRescuePath = "";
+              ProjectStore.changed(app, d);
+              runOnUiThread(
+                  () -> {
+                    if (!isDestroyed() && !isFinishing()) {
+                      if (page == DAMAGED && d.equals(scan)) draw(true);
+                      alert(
+                          "Stored PLY copied",
+                          "The original workspace is unchanged. The saved file contains its"
+                              + " existing geometry bytes.");
+                    }
+                  });
+            } catch (Exception e) {
+              localRescuePath = "";
+              ProjectStore.changed(app, d);
+              runOnUiThread(
+                  () -> {
+                    if (!isDestroyed() && !isFinishing()) {
+                      if (page == DAMAGED && d.equals(scan)) draw(true);
+                      alert(
+                          "Couldn’t save PLY",
+                          ProjectStore.message(e)
+                              + " The selected destination may contain an incomplete copy; the"
+                              + " original is unchanged.");
+                    }
+                  });
+            }
+          });
+    } catch (Exception e) {
+      alert("Couldn’t save PLY", ProjectStore.message(e));
+    }
+  }
+
+  private void confirmDamagedDelete(File d) {
+    new AlertDialog.Builder(this)
+        .setTitle("Delete damaged workspace " + shortWorkspace(d) + "?")
+        .setMessage(
+            "This permanently removes the selected original workspace, including its local source"
+                + " photos and model files. A separate recovered copy, if any, stays in the"
+                + " library.")
+        .setNegativeButton("Keep workspace", null)
+        .setPositiveButton(
+            "Delete workspace",
+            (dialog, which) -> {
+              if (!localRescuePath.isEmpty() || ProjectStore.rescueBusy(d)) {
+                alert("Workspace busy", "Wait for the current local operation to finish.");
+                return;
+              }
+              localRescuePath = d.getPath();
+              draw(true);
+              Context app = getApplicationContext();
+              RESCUE_IO.execute(
+                  () -> {
+                    try {
+                      ProjectStore.deleteDamaged(app, d.getPath());
+                      localRescuePath = "";
+                      ProjectStore.changed(app, d);
+                      runOnUiThread(
+                          () -> {
+                            if (!isDestroyed()
+                                && !isFinishing()
+                                && page == DAMAGED
+                                && d.equals(scan)) {
+                              scan = null;
+                              go(HOME);
+                            }
+                          });
+                    } catch (Exception e) {
+                      localRescuePath = "";
+                      ProjectStore.changed(app, d);
+                      runOnUiThread(
+                          () -> {
+                            if (!isDestroyed() && !isFinishing()) {
+                              if (page == DAMAGED && d.equals(scan)) draw(true);
+                              alert("Couldn’t delete workspace", ProjectStore.message(e));
+                            }
+                          });
+                    }
+                  });
+            })
+        .show();
   }
 
   private static class Record {
@@ -1029,6 +1367,13 @@ public class MainActivity extends Activity {
   @Override
   protected void onActivityResult(int request, int result, Intent i) {
     super.onActivityResult(request, result, i);
+    if (request == RESCUE_PLY) {
+      String path = pendingDamagedPly;
+      pendingDamagedPly = null;
+      if (path != null && result == RESULT_OK && i != null && i.getData() != null)
+        saveDamagedPly(path, i.getData());
+      return;
+    }
     if (scan == null) return;
     if (request == CAPTURE) {
       try {

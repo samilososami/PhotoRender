@@ -9,21 +9,20 @@ import org.json.JSONObject;
 import java.io.*;
 import java.nio.*;
 import java.nio.file.*;
-import java.util.Locale;
 import java.util.UUID;
 import java.util.Set;
 
 /** A JSON sidecar is the frame commit marker. Incomplete writes never become inputs. */
 final class CaptureFiles {
-    final File scan, frames; int maxIndex=0, count=0, tracked=0;
+    final File scan, frames; long maxIndex=0;int count=0,tracked=0;
     private final Set<String> exclusions;
     private final FrameSources eligible;
     private volatile CaptureAdmission admission;
     CaptureAdmission admission(){return admission;}
 
     private static final class Ref {
-        final int index,rotation,w,h;final File file;final boolean manual;final String cameraId;
-        Ref(int i,int r,File f,int width,int height,boolean compatible,String camera){index=i;rotation=r;file=f;w=width;h=height;manual=compatible;cameraId=camera;}
+        final long index;final int rotation,w,h;final File file;final boolean manual;final String cameraId;
+        Ref(long i,int r,File f,int width,int height,boolean compatible,String camera){index=i;rotation=r;file=f;w=width;h=height;manual=compatible;cameraId=camera;}
     }
     private volatile Ref reference;
     android.graphics.Bitmap referenceImage(){
@@ -73,27 +72,36 @@ final class CaptureFiles {
         if(!scan.equals(frames.getParentFile())||(!frames.isDirectory()&&!frames.mkdir()))
             throw new IOException("Cannot open the local capture folder.");
         exclusions=ProjectStore.exclusions(ProjectStore.read(scan));
-        eligible=ProjectStore.inventory(SelectedFrames.active(ProjectStore.frames(scan),exclusions));
-        admission=new CaptureAdmission(eligible);
-        File[] files=frames.listFiles();if(files==null)throw new IOException("Cannot read the local capture folder.");
+        eligible=new FrameSources();
+        File[] files=frames.listFiles();if(files==null)throw new IOException("Cannot open saved frame records.");
+        // One listing and one shared classification per committed metadata sidecar. The caller
+        // runs this whole snapshot off the UI thread; inter-frame interruption is cooperative.
         for(File f:files){
-            String name=f.getName();
-            if(name.matches("[0-9]{5,8}\\.(jpg|json|depth|conf)")){
-                int index=Integer.parseInt(name.substring(0,name.indexOf('.')));
-                maxIndex=Math.max(maxIndex,index);
-            }
-            if(!name.matches("[0-9]{5,8}\\.json"))continue;
-            String stem=name.substring(0,name.indexOf('.'));
-            if(!new File(frames,stem+".jpg").isFile()||f.length()>3_000_000)continue;
-            try{JSONObject m=new JSONObject(new String(Files.readAllBytes(f.toPath()),java.nio.charset.StandardCharsets.UTF_8));
-                count++; if(m.has("pose"))tracked++;
-                int i=Integer.parseInt(stem);if(reference==null||i>reference.index)
-                    reference=new Ref(i,m.optInt("displayRotationDegrees",-1),new File(frames,stem+".jpg"),
-                        m.optInt("width",0),m.optInt("height",0),
-                        CaptureSignal.manualReference(m.has("source")?m.optString("source"):null,m.optLong("sensorTimestampNs",0),
-                            m.has("pose")||m.has("sessionId")||m.has("depthFile"),SelectedFrames.used(f,exclusions)),m.optString("cameraId",""));
-            }catch(Exception ignored){}
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Draft loading cancelled.");
+            String name=f.getName();long index;
+            try{index=CaptureNames.index(name);}catch(NumberFormatException e){throw new IOException("A saved frame index is too large to append safely.",e);}
+            if(index<0)continue;
+            maxIndex=Math.max(maxIndex,index);
+            if(!name.endsWith(".json"))continue;
+            String stem=SelectedFrames.stem(name);
+            File jpg=new File(frames,stem+".jpg");if(!jpg.isFile())continue;
+            count++;
+            boolean included=SelectedFrames.used(f,exclusions);
+            ProjectStore.FrameRecord record=ProjectStore.frameRecord(f);
+            if(!record.readable)eligible.invalid(included);
+            else if(record.tracked)eligible.tracked(record.session,stem,included);
+            else eligible.photo(included);
+            JSONObject m=record.data;
+            if(m==null)continue;
+            if(m.has("pose"))tracked++;
+            if(reference==null||index>reference.index)
+                reference=new Ref(index,m.optInt("displayRotationDegrees",-1),jpg,
+                    m.optInt("width",0),m.optInt("height",0),
+                    CaptureSignal.manualReference(m.has("source")?m.optString("source"):null,m.optLong("sensorTimestampNs",0),
+                        m.has("pose")||m.has("sessionId")||m.has("depthFile"),included),m.optString("cameraId",""));
         }
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Draft loading cancelled.");
+        admission=new CaptureAdmission(eligible);
     }
     static final class Sample{
         int w,h,dw,dh,rotation; long timestamp,depthTimestamp;
@@ -105,7 +113,7 @@ final class CaptureFiles {
     }
     synchronized int save(Sample s)throws Exception{
         if(frames.getUsableSpace()<24_000_000)throw new IOException("Less than 24 MB of storage is free.");
-        String id=String.format(Locale.US,"%05d",++maxIndex);
+        String id=CaptureNames.next(maxIndex);maxIndex++;
         String tmp="."+id+"-"+UUID.randomUUID();
         File jpg=new File(frames,id+".jpg"),jtmp=new File(frames,tmp+".jpg");
         File dep=new File(frames,id+".depth"),dtmp=new File(frames,tmp+".depth");

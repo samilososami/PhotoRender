@@ -15,6 +15,8 @@ final class ProjectStore {
   private static final java.util.concurrent.ExecutorService SCRATCH_CLEANUP =
       java.util.concurrent.Executors.newSingleThreadExecutor();
   private static final Set<String> cleanupScheduled = new HashSet<>();
+  private static final Set<String> repairing = new HashSet<>();
+  private static boolean rescueCleanupScheduled;
 
   static File root(Context c) throws IOException {
     File d = new File(c.getFilesDir(), "scans").getCanonicalFile();
@@ -24,11 +26,9 @@ final class ProjectStore {
   }
 
   static File checked(Context c, String path) throws IOException {
-    if (path == null) throw new IOException("No project selected.");
-    File d = new File(path).getCanonicalFile();
-    if (!root(c).equals(d.getParentFile())
-        || !d.isDirectory()
-        || !new File(d, "project.json").isFile()) throw new IOException("Project not found.");
+    File d = WorkspaceRescue.child(root(c), path);
+    if (!WorkspaceRescue.regular(new File(d, "project.json")))
+      throw new IOException("Project not found.");
     return d;
   }
 
@@ -53,8 +53,20 @@ final class ProjectStore {
   }
 
   static synchronized JSONObject read(File d) throws Exception {
-    AtomicFile f = new AtomicFile(new File(d, "project.json"));
-    return new JSONObject(new String(f.readFully(), StandardCharsets.UTF_8));
+    File base = new File(d, "project.json");
+    if (base.length() > 1024L * 1024 || new File(d, "project.json.bak").length() > 1024L * 1024)
+      throw new IOException("Project metadata is unreadable.");
+    AtomicFile f = new AtomicFile(base);
+    return validateRecord(new JSONObject(new String(f.readFully(), StandardCharsets.UTF_8)));
+  }
+
+  private static JSONObject validateRecord(JSONObject j) throws IOException {
+    String mode = j.optString("mode"), status = j.optString("status");
+    if (j.optString("name").trim().isEmpty()
+        || !(mode.equals("object") || mode.equals("room"))
+        || !Arrays.asList("draft", "queued", "rendering", "complete", "error").contains(status))
+      throw new IOException("Project record is incomplete.");
+    return j;
   }
 
   static synchronized void write(File d, JSONObject j) throws Exception {
@@ -80,18 +92,188 @@ final class ProjectStore {
     File[] entries = root(c).listFiles();
     if (entries != null)
       for (File d : entries)
-        if (!d.getName().startsWith(".") && d.isDirectory() && new File(d, "project.json").isFile())
-          dirs.add(d);
+        try {
+          File local = WorkspaceRescue.child(root(c), d.getPath());
+          if (WorkspaceRescue.recognizable(local)) dirs.add(local);
+        } catch (IOException ignored) {
+        }
     return dirs;
   }
 
+  static File checkedDamaged(Context c, String path) throws IOException {
+    File d = WorkspaceRescue.child(root(c), path);
+    if (ExampleScan.ID.equals(d.getName()) || !WorkspaceRescue.recognizable(d))
+      throw new IOException("Damaged workspace not found.");
+    return d;
+  }
+
+  private static boolean activeWorkspace(File d) {
+    if (d.equals(ReconstructionService.current) || d.equals(PhotoImport.current)) return true;
+    // Raw read: never silently rewrite a damaged record while checking admission.
+    try {
+      File m = new File(d, "project.json");
+      if (!WorkspaceRescue.regular(m) || m.length() > 1024L * 1024) return false;
+      JSONObject j =
+          new JSONObject(new String(Files.readAllBytes(m.toPath()), StandardCharsets.UTF_8));
+      String s = j.optString("status");
+      return (s.equals("rendering") || s.equals("queued"))
+          && PROCESS.equals(j.optString("process"));
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  private static boolean stillDamaged(File d) {
+    try {
+      File m = new File(d, "project.json");
+      if (!WorkspaceRescue.regular(m) || m.length() > 1024L * 1024) return true;
+      validateRecord(
+          new JSONObject(new String(Files.readAllBytes(m.toPath()), StandardCharsets.UTF_8)));
+      return WorkspaceRescue.marker(d);
+    } catch (Exception e) {
+      return true;
+    }
+  }
+
+  static synchronized boolean rescueBusy(File d) {
+    return d != null && (repairing.contains(d.getPath()) || activeWorkspace(d));
+  }
+
+  private static synchronized void beginDamagedOperation(File d) throws IOException {
+    if (!stillDamaged(d))
+      throw new IOException("Workspace record is readable now. Return to the library.");
+    if (rescueBusy(d)) throw new IOException("Wait for the current operation to finish first.");
+    repairing.add(d.getPath());
+  }
+
+  private static synchronized boolean damagedOperationAllowed(File d) {
+    return repairing.contains(d.getPath()) && !activeWorkspace(d) && stillDamaged(d);
+  }
+
+  static File rescueCopy(Context c, String path, String name, String mode) throws Exception {
+    File d = checkedDamaged(c, path);
+    if (name == null
+        || name.trim().isEmpty()
+        || name.trim().length() > 80
+        || !("object".equals(mode) || "room".equals(mode)))
+      throw new IOException("Enter a name and choose Object or Room.");
+    beginDamagedOperation(d);
+    try {
+      return WorkspaceRescue.recoverCopy(
+          root(c),
+          d.getPath(),
+          () -> damagedOperationAllowed(d),
+          (staging, summary) -> {
+            String note = "Recovered copy. Original damaged workspace is unchanged.";
+            if (summary.publicationUnresolved)
+              note +=
+                  " An unfinished previous publication was saved separately, not opened as a"
+                      + " model.";
+            else if (!summary.modelRetained)
+              note += " Add views or reconstruct from retained frames.";
+            if (summary.modelRetained && !summary.resultRetained)
+              Files.write(
+                  new File(staging, "result.json").toPath(),
+                  new JSONObject()
+                      .put(
+                          "warnings",
+                          new org.json.JSONArray()
+                              .put(
+                                  "Recovered stored geometry. Reconstruction details and absolute"
+                                      + " scale are unknown."))
+                      .toString()
+                      .getBytes(StandardCharsets.UTF_8));
+            write(
+                staging,
+                new JSONObject()
+                    .put("name", name.trim())
+                    .put("mode", mode)
+                    .put("created", System.currentTimeMillis())
+                    .put("quality", "balanced")
+                    .put("status", "draft")
+                    .put("rescuedFrom", d.getName())
+                    .put("recoveryBackup", "rescue-original")
+                    .put("stage", note));
+          });
+    } finally {
+      synchronized (ProjectStore.class) {
+        repairing.remove(d.getPath());
+      }
+    }
+  }
+
+  static void deleteDamaged(Context c, String path) throws Exception {
+    File d = checkedDamaged(c, path);
+    beginDamagedOperation(d);
+    try {
+      WorkspaceRescue.deleteSelected(root(c), d.getPath(), () -> damagedOperationAllowed(d));
+    } finally {
+      synchronized (ProjectStore.class) {
+        repairing.remove(d.getPath());
+      }
+    }
+  }
+
+  static void cleanupAbandonedRescues(Context c) {
+    Context app = c.getApplicationContext();
+    synchronized (ProjectStore.class) {
+      if (rescueCleanupScheduled || !repairing.isEmpty()) return;
+      rescueCleanupScheduled = true;
+    }
+    SCRATCH_CLEANUP.execute(
+        () -> {
+          try {
+            List<File> abandoned;
+            synchronized (ProjectStore.class) {
+              if (!repairing.isEmpty()) return;
+              abandoned = WorkspaceRescue.detachAbandoned(root(app), true);
+            }
+            for (File trash : abandoned)
+              try {
+                WorkspaceRescue.erase(trash);
+              } catch (IOException e) {
+                android.util.Log.w("PhotoRender", "Rescue cleanup deferred", e);
+              }
+          } catch (Exception e) {
+            android.util.Log.w("PhotoRender", "Rescue staging cleanup deferred", e);
+          } finally {
+            synchronized (ProjectStore.class) {
+              rescueCleanupScheduled = false;
+            }
+          }
+        });
+  }
+
+  static void exportDamagedPly(Context c, String path, android.net.Uri uri) throws Exception {
+    if (uri == null || !"content".equals(uri.getScheme()))
+      throw new IOException("Select a document destination.");
+    File d = checkedDamaged(c, path);
+    beginDamagedOperation(d);
+    try {
+      if (!WorkspaceRescue.hasSavedPly(d))
+        throw new IOException("No stored PLY file is available.");
+      try (OutputStream out = c.getContentResolver().openOutputStream(uri, "w")) {
+        if (out == null) throw new IOException("Could not open the selected document.");
+        WorkspaceRescue.copyStoredPly(root(c), d.getPath(), () -> damagedOperationAllowed(d), out);
+      }
+    } finally {
+      synchronized (ProjectStore.class) {
+        repairing.remove(d.getPath());
+      }
+    }
+  }
+
   static File[] frames(File d) {
+    File dir = new File(d, "frames");
+    if (!Files.isDirectory(dir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+      return new File[0];
     File[] fs =
-        new File(d, "frames")
-            .listFiles(
-                (dir, n) ->
-                    n.matches("[0-9]+\\.json")
-                        && new File(dir, n.substring(0, n.length() - 5) + ".jpg").isFile());
+        dir.listFiles(
+            (parent, n) ->
+                n.matches("[0-9]+\\.json")
+                    && WorkspaceRescue.regular(new File(parent, n))
+                    && WorkspaceRescue.regular(
+                        new File(parent, n.substring(0, n.length() - 5) + ".jpg")));
     if (fs == null) return new File[0];
     Arrays.sort(fs);
     return fs;

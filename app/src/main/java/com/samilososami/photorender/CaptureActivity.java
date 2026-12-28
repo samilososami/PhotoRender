@@ -23,23 +23,48 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
     private static final int PERM=56;
     private final Handler main=new Handler(Looper.getMainLooper());
     private FrameLayout cameraLayer,glass,root;private LinearLayout footer,referencePanel;private ImageView referencePhoto;private int referenceToken;
-    private CaptureInstrument reticle,gauge;private TextView modeLabel,status,counter,headline,hint,metric,finish,auto,shutter;
-    private CaptureFlow flow;private CaptureFiles store;private CaptureTracked ar;private CapturePhotos photos;
+    private CaptureInstrument reticle,gauge;private TextView modeLabel,status,counter,headline,hint,metric,finish,auto,shutter,guide;private ProgressBar snapshotProgress;
+    private final CaptureStartup startup=new CaptureStartup();private Thread snapshotWorker;private CaptureFlow flow;private CaptureFiles store;private CaptureTracked ar;private CapturePhotos photos;
     private boolean object,resumed=false,prompt=false,checkedDraft=false,installRequested=false,activeAr=false,checking=false,terminal=false;
     private boolean freshPhotoPreference=false,cameraRequested=false,cameraFault=false,photoNotice=false;private int checkGen;
     private long transientUntil=0,liveTime=0,lastReady=0;private int shownCount;private final CaptureGuidance.Announcer announcer=new CaptureGuidance.Announcer();
     @Override public void onCreate(Bundle b){
         super.onCreate(b);setResult(RESULT_CANCELED);
         getWindow().setStatusBarColor(COAL);getWindow().setNavigationBarColor(COAL);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        try{
-            store=new CaptureFiles(this,getIntent().getStringExtra("scan_dir"));
-            object=!"room".equals(getIntent().getStringExtra("mode"));shownCount=store.count;
-            flow=new CaptureFlow(store,object,this);build();
-            getOnBackPressedDispatcher().addCallback(this,new androidx.activity.OnBackPressedCallback(true){
-                @Override public void handleOnBackPressed(){leave();}
-            });
-            if(b!=null){freshPhotoPreference=b.getBoolean("photos");installRequested=b.getBoolean("install");}
-        }catch(Exception e){Toast.makeText(this,CaptureFlow.explain(e),Toast.LENGTH_LONG).show();finish();}
+        object=!"room".equals(getIntent().getStringExtra("mode"));
+        if(b!=null){freshPhotoPreference=b.getBoolean("photos");installRequested=b.getBoolean("install");}
+        build();
+        getOnBackPressedDispatcher().addCallback(this,new androidx.activity.OnBackPressedCallback(true){
+            @Override public void handleOnBackPressed(){leave();}
+        });
+        String path=getIntent().getStringExtra("scan_dir");
+        android.content.Context app=getApplicationContext();
+        snapshotWorker=new Thread(()->{
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            try{
+                CaptureFiles snapshot=new CaptureFiles(app,path);
+                if(Thread.currentThread().isInterrupted())return;
+                main.post(()->installSnapshot(snapshot));
+            }catch(Exception e){
+                if(Thread.currentThread().isInterrupted())return;
+                main.post(()->{
+                    if(terminal||isFinishing()||isDestroyed()||!startup.loading())return;
+                    startup.close();
+                    Toast.makeText(this,CaptureFlow.explain(e),Toast.LENGTH_LONG).show();finish();
+                });
+            }
+        },"capture-draft-snapshot");
+        snapshotWorker.start();
+    }
+    private void installSnapshot(CaptureFiles snapshot){
+        if(terminal||isFinishing()||isDestroyed()||!startup.install())return;
+        store=snapshot;shownCount=store.count;flow=new CaptureFlow(store,object,this);snapshotWorker=null;
+        if(snapshotProgress!=null){cameraLayer.removeView(snapshotProgress);snapshotProgress=null;}
+        counter.setText(countLabel());status.setText("STARTING");reticle.setVisibility(View.VISIBLE);metric.setText("VIEWPOINT GUIDE");
+        headline.setText("Opening the camera");hint.setText("Keep the subject still.");
+        for(TextView v:new TextView[]{guide,auto,shutter,finish}){v.setEnabled(true);v.setAlpha(1f);}
+        updateFinish();styleAuto();
+        if(resumed)begin();
     }
     private void build(){
         root=new FrameLayout(this);root.setBackgroundColor(COAL);setContentView(root);
@@ -50,15 +75,19 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
         LinearLayout id=new LinearLayout(this);id.setOrientation(LinearLayout.VERTICAL);id.setGravity(Gravity.CENTER_VERTICAL);
         modeLabel=label(object?"Object capture":"Room capture",21,PAPER,false);modeLabel.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         id.addView(modeLabel);bar.addView(id,new LinearLayout.LayoutParams(0,-1,1));
-        TextView help=control("Guide","Capture help and camera options",false);help.setTextSize(14);help.setOnClickListener(v->help());bar.addView(help,row(64,46));
+        guide=control("Guide","Capture help and camera options",false);guide.setTextSize(14);guide.setOnClickListener(v->help());bar.addView(guide,row(64,46));
         View line=new View(this);line.setBackgroundColor(LINE);content.addView(line,new LinearLayout.LayoutParams(-1,1));
         glass=new FrameLayout(this);content.addView(glass,new LinearLayout.LayoutParams(-1,0,1));
         cameraLayer=new FrameLayout(this);cameraLayer.setBackgroundColor(0xff171c19);glass.addView(cameraLayer,fill());
-        reticle=new CaptureInstrument(this,0,object);glass.addView(reticle,fill());
+        snapshotProgress=new ProgressBar(this,null,android.R.attr.progressBarStyleSmall);
+        snapshotProgress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(LIME));
+        snapshotProgress.setContentDescription("Reading saved views locally");
+        cameraLayer.addView(snapshotProgress,new FrameLayout.LayoutParams(dp(42),dp(42),Gravity.CENTER));
+        reticle=new CaptureInstrument(this,0,object);reticle.setVisibility(View.INVISIBLE);glass.addView(reticle,fill());
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);top.setPadding(dp(12),0,dp(12),0);
         FrameLayout.LayoutParams tl=new FrameLayout.LayoutParams(-1,dp(52),Gravity.TOP);glass.addView(top,tl);
-        status=chip("STARTING");top.addView(status);top.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
-        counter=chip(countLabel());top.addView(counter);
+        status=chip("READING DRAFT");top.addView(status);top.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+        counter=chip("VIEWS  –");top.addView(counter);
         referencePanel=new LinearLayout(this);referencePanel.setOrientation(LinearLayout.VERTICAL);referencePanel.setPadding(dp(4),dp(4),dp(4),dp(4));referencePanel.setBackground(box(0xe6111615,LINE,3));
         referencePanel.setVisibility(View.GONE);referencePanel.setContentDescription("Previous view reference. Tap to close.");referencePanel.setOnClickListener(v->toggleReference());
         referencePhoto=new ImageView(this);referencePhoto.setScaleType(ImageView.ScaleType.FIT_CENTER);referencePhoto.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -69,17 +98,19 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
         LinearLayout instrument=new LinearLayout(this);instrument.setGravity(Gravity.CENTER_VERTICAL);footer.addView(instrument);
         gauge=new CaptureInstrument(this,1,object);instrument.addView(gauge,row(52,52));
         LinearLayout labels=new LinearLayout(this);labels.setPadding(dp(10),0,0,0);labels.setOrientation(LinearLayout.VERTICAL);
-        metric=label("VIEWPOINT GUIDE",10,LIME,true);headline=label("Opening the camera",20,PAPER,false);headline.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        metric=label("LOCAL DRAFT",10,LIME,true);headline=label("Loading saved views",20,PAPER,false);headline.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         labels.addView(metric);labels.addView(headline);instrument.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
-        hint=label("Keep the subject still.",13,ASH,false);hint.setMinLines(2);hint.setPadding(0,dp(3),0,dp(8));footer.addView(hint);
+        hint=label("Checking source frames and tracking sessions locally. Back leaves the draft unchanged.",13,ASH,false);hint.setMinLines(2);hint.setPadding(0,dp(3),0,dp(8));footer.addView(hint);
         View rule=new View(this);rule.setBackgroundColor(LINE);footer.addView(rule,new LinearLayout.LayoutParams(-1,1));
         LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL);actions.setPadding(0,dp(9),0,0);footer.addView(actions);
         auto=control("Auto off","Toggle automatic tracked capture",false);auto.setOnClickListener(v->{
+            if(flow==null)return;
             if(ar==null){toggleReference();return;}
             flow.automatic=!flow.automatic;styleAuto();
             warning(flow.automatic?"Auto is on. Step slowly; views save at new positions.":"Auto is off. Tap Capture for each view.");
         });
         shutter=control("Capture","Capture a new viewpoint",true);shutter.setOnClickListener(v->{
+            if(flow==null)return;
             if(flow.busy()){warning("Finishing the previous view.");return;}
             if(cameraFault){
                 if(photos!=null){photos.close();photos=null;}
@@ -92,7 +123,7 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
         actions.addView(auto,new LinearLayout.LayoutParams(0,dp(48),.82f));
         LinearLayout.LayoutParams cap=new LinearLayout.LayoutParams(0,dp(50),1.25f);cap.setMargins(dp(8),0,dp(8),0);actions.addView(shutter,cap);
         actions.addView(finish,new LinearLayout.LayoutParams(0,dp(48),.82f));
-        updateFinish();styleAuto();
+        for(TextView v:new TextView[]{guide,auto,shutter,finish}){v.setEnabled(false);v.setAlpha(.42f);}
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or_,ob)->{
             boolean compact=getResources().getConfiguration().orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE && (b-t)<dp(550);
             hint.setMinLines(compact?1:2);
@@ -125,12 +156,14 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
     private void updateFinish(){boolean can=canFinish();finish.setTextColor(can?PAPER:ASH);finish.setAlpha(can?1f:.73f);}
     private boolean canFinish(){return store!=null&&store.admission().possible;}
     private void styleAuto(){
+        if(flow==null)return;
         if(ar==null){auto.setText(referencePanel.getVisibility()==View.VISIBLE?"Hide view":"Last view");auto.setContentDescription("Show or hide the previous camera view for overlap");}
         else if(referencePanel.getVisibility()==View.VISIBLE){referencePanel.setVisibility(View.GONE);referenceToken++;auto.setText("Auto off");}
         else {auto.setText(flow.automatic?"Auto on":"Auto off");auto.setContentDescription(flow.automatic?"Turn automatic capture off":"Turn automatic capture on");}
         auto.setTextColor(flow.automatic?LIME:PAPER);auto.setBackground(box(flow.automatic?SEL:COAL,flow.automatic?LIME:LINE,5));
     }
     private void toggleReference(){
+        if(flow==null||store==null)return;
         if(referencePanel.getVisibility()==View.VISIBLE){referenceToken++;referencePanel.setVisibility(View.GONE);styleAuto();return;}
         if(shownCount==0){warning("Take your first view. You can compare it here as you move.");return;}
         referencePanel.setVisibility(View.VISIBLE);styleAuto();loadReference();
@@ -155,12 +188,12 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
         super.onSaveInstanceState(out);out.putBoolean("photos",freshPhotoPreference);out.putBoolean("install",installRequested);
     }
     @Override protected void onDestroy(){
-        terminal=true;main.removeCallbacksAndMessages(null);if(photos!=null)photos.close();
+        terminal=true;startup.close();if(snapshotWorker!=null)snapshotWorker.interrupt();main.removeCallbacksAndMessages(null);if(photos!=null)photos.close();
         if(ar!=null){if(activeAr)try{ar.pause();}catch(Exception ignored){}try{ar.close();}catch(Exception ignored){}}
         if(flow!=null)flow.close();super.onDestroy();
     }
     private void begin(){
-        if(!resumed||terminal||prompt||isFinishing()||checking)return;
+        if(!startup.mayBegin(resumed)||flow==null||store==null||terminal||prompt||isFinishing()||checking)return;
         if(!checkedDraft){
             checkedDraft=true;
             if(store.tracked>0){prompt=true;
@@ -292,7 +325,7 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
         });
     }
     private void help(){
-        if(prompt||terminal)return;flow.stop();styleAuto();prompt=true;
+        if(flow==null||prompt||terminal)return;flow.stop();styleAuto();prompt=true;
         boolean tracked=ar!=null;
         String m=object?"1. Start about 0.5 m or more from a still, matte subject. Use a textured background.\n2. Walk around it at about the same distance. Keep two thirds of the previous view in frame.\n3. Add a higher pass for the top. Move your feet; turning in place or spinning the object breaks the geometry.":"1. Start in one corner with both wall and floor visible.\n2. Walk the perimeter in small steps; overlap the last frame. Do not just pan in place.\n3. Revisit corners from another height. Avoid mirrors and moving people.";
         m+="\n\n"+(tracked?"The orbit sectors or floor trail reflect actual camera positions, not surface completeness.":"Photo guide saves RGB only. Its overlap hint checks shared image detail; it does not measure pose, depth or coverage. Reconstruction is experimental and may lack reliable scale.");
@@ -318,6 +351,7 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
         freshPhotoPreference=false;cameraLayer.removeAllViews();begin();
     }
     private void finishCapture(){
+        if(flow==null||store==null)return;
         flow.stop();styleAuto();
         if(flow.busy()){warning("Wait for this view to finish saving.");return;}
         if(!canFinish()){warning(store.admission().next());return;}
@@ -328,8 +362,11 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
                 .setOnCancelListener(d->{prompt=false;begin();}).show();return;}
         accept();
     }
-    private void accept(){if(flow.busy()){warning("Wait for this view to finish saving.");return;}flow.stop();setResult(RESULT_OK,new Intent().putExtra("scan_dir",store.scan.getAbsolutePath()));finish();}
+    private void accept(){if(flow==null||store==null)return;if(flow.busy()){warning("Wait for this view to finish saving.");return;}flow.stop();setResult(RESULT_OK,new Intent().putExtra("scan_dir",store.scan.getAbsolutePath()));finish();}
     private void leave(){
+        if(startup.loading()||flow==null){
+            startup.close();if(snapshotWorker!=null)snapshotWorker.interrupt();finish();return;
+        }
         if(prompt)return;if(flow.busy()){warning("Wait for this view to finish saving.");return;}
         if(shownCount==0){finish();return;}flow.stop();styleAuto();prompt=true;
         new AlertDialog.Builder(this).setTitle("Leave capture?").setMessage("Your "+shownCount+" saved views stay in this project as a draft.")

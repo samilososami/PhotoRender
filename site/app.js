@@ -1,17 +1,18 @@
 "use strict";
 (()=>{
 const stage=document.querySelector(".stage"), wipe=stage.querySelector(".wipe"), modes=[...document.querySelectorAll("[data-mode]")];
-function mode(val){stage.dataset.view=val;for(const b of modes)b.setAttribute("aria-pressed",String(b.dataset.mode===val))}
-function cut(val){const n=Math.max(0,Math.min(100,Number(val)));wipe.value=String(n);wipe.setAttribute("aria-valuetext",Math.round(n)+" percent");stage.style.setProperty("--cut-a",n+"%");stage.style.setProperty("--cut-b",Math.min(100,n+15)+"%")}
+let openingCancelled=false;
+function mode(val){openingCancelled=true;stage.dataset.view=val;for(const b of modes)b.setAttribute("aria-pressed",String(b.dataset.mode===val))}
+function cut(val){const n=Math.round(Math.max(0,Math.min(100,Number(val))));wipe.value=String(n);wipe.setAttribute("aria-valuetext",Math.round(n)+" percent");stage.style.setProperty("--cut-a",n+"%");stage.style.setProperty("--cut-b",Math.min(100,n+15)+"%")}
 for(const b of modes)b.addEventListener("click",()=>mode(b.dataset.mode));wipe.addEventListener("input",()=>{mode("split");cut(wipe.value)});
 if(!matchMedia("(prefers-reduced-motion: reduce)").matches){
- let cancel=false, start=0;
- for(const ev of ["pointerdown","keydown"])stage.closest(".specimen").addEventListener(ev,()=>{cancel=true},{once:true,passive:true});
+ let start=0;
+ for(const ev of ["pointerdown","keydown"])stage.closest(".specimen").addEventListener(ev,()=>{openingCancelled=true},{once:true,passive:true});
  const artImages=Array.from(stage.querySelectorAll("img"));
  Promise.all(artImages.map(im=>im.decode().catch(()=>{}))).then(()=>{requestAnimationFrame(function tick(t){
-  if(cancel)return;if(!start)start=t;
+  if(openingCancelled)return;if(!start)start=t;
   const u=Math.min(1,(t-start)/1100),pos=48+52*Math.pow(1-u,3);
-  stage.style.setProperty("--cut-a",pos+"%");stage.style.setProperty("--cut-b",Math.min(100,pos+15)+"%");
+  cut(pos);
   if(u<1)requestAnimationFrame(tick);
  })});
 }
@@ -26,7 +27,7 @@ if("IntersectionObserver" in window){
 (()=>{
 const dialog=document.querySelector("#film-dialog");if(!dialog||typeof dialog.showModal!=="function")return;
 const video=dialog.querySelector("video"),state=document.querySelector("#film-state"),file=document.querySelector("#film-file"),close=document.querySelector("#film-close");let opener;
-const normal="Original synthetic capture study.";
+const normal="Silent preview · original synthetic capture study."
 for(const a of document.querySelectorAll(".film-trigger"))a.addEventListener("click",event=>{
  if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||event.button!==0)return;
  event.preventDefault();opener=a;state.textContent=normal;dialog.showModal();close.focus();
