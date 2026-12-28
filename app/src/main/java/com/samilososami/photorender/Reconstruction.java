@@ -159,6 +159,7 @@ public final class Reconstruction {
         if (m.json.has("depthFile")) depth(m.json, frameDir, v);
       }
       if (sfm != null) {
+        v.displayRotation = photoDisplayRotation(m.json.opt("source"), m.json.opt("displayRotationDegrees"));
         int[] colors = new int[w0 * h0];
         im.getPixels(colors, 0, w0, 0, 0, w0, h0);
         byte[] g = new byte[colors.length];

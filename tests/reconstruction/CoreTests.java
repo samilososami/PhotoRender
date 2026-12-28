@@ -46,6 +46,65 @@ public final class CoreTests {
         "3D axial-depth projection round trip");
   }
 
+  static void photoOrientation() {
+    // Independent image-coordinate reference: clockwise raster display rotation maps
+    // raw (u,v) to (-v,u) at 90°, and the raw seed world has Y upward (v downward).
+    double[][] expectedUp = {{0, 1, 0}, {-1, 0, 0}, {0, -1, 0}, {1, 0, 0}};
+    int[] degrees = {0, 90, 180, 270};
+    for (int d = 0; d < degrees.length; d++) {
+      int rotation = degrees[d];
+      expect(photoDisplayRotation("camera-photo", rotation) == rotation
+          && photoDisplayRotation("camera-tracked", (double) rotation) == rotation,
+          "genuine numeric native camera display orientation " + rotation);
+      View seed = plane(0, false), other = plane(0, false), metric = plane(.2, false);
+      seed.metric = other.metric = false;
+      double a = .43, co = Math.cos(a), si = Math.sin(a);
+      other.setRt(new double[] {co, 0, -si, 0, -1, 0, -si, 0, -co},
+          new double[] {.21, -.12, .05});
+      seed.featureDepth = new float[seed.n];
+      seed.featureDepth[14] = 2.0f;
+      double[] c = other.c.clone(), r = other.r.clone(), k = other.k.clone();
+      double[] mC = metric.c.clone(), mR = metric.r.clone();
+      double[] xyz = {.18, -.07, -2.0}, before = new double[3], after = new double[3];
+      other.project(xyz, before);
+      double base = distance(other.c, seed.c);
+      View rejected = new View("pruned", 2, 2, new int[4], new double[] {1, 1, .5, .5});
+      orientPhotoWorld(Arrays.asList(seed, other, metric, rejected), rotation);
+
+      double[] point = rotation == 90 ? new double[] {xyz[1], -xyz[0], xyz[2]}
+          : rotation == 180 ? new double[] {-xyz[0], -xyz[1], xyz[2]}
+          : rotation == 270 ? new double[] {-xyz[1], xyz[0], xyz[2]} : xyz.clone();
+      other.project(point, after);
+      double[] back = new double[3];
+      other.world(after[0], after[1], after[2], back);
+      double[] seedTop = expectedUp[d];
+      seed.project(new double[] {0, 0, -2}, before); // principal point
+      // In displayed image, the original point one world unit along corrected Y
+      // must come from the raw ray indicated independently by our reference.
+      double[] rawPixel = {seed.k[2] + 50 * seedTop[0], seed.k[3] - 50 * seedTop[1]};
+      seed.world(rawPixel[0], rawPixel[1], 2, back);
+      expect(distance(back, new double[] {0, 1, -2}) < 1e-10,
+          "display-top ray actually goes up " + rotation);
+
+      double[] old = new double[3];
+      View pristine = plane(0, false); pristine.r = r; pristine.c = c;
+      pristine.project(xyz, old);
+      expect(distance(after, old) < 1e-10 && Math.abs(distance(other.c, seed.c)-base) < 1e-12
+          && Arrays.equals(other.k, k) && seed.featureDepth[14] == 2,
+          "multi-view projections, baseline, intrinsics and sparse axial depth invariant " + rotation);
+      other.world(after[0], after[1], after[2], back);
+      expect(distance(back, point) < 1e-10, "oriented camera unprojects to the rotated world " + rotation);
+      expect(Arrays.equals(metric.r, mR) && Arrays.equals(metric.c, mC) && rejected.r == null,
+          "tracked and pruned observations untouched " + rotation);
+      if (rotation == 0)
+        expect(Arrays.equals(other.r, r) && Arrays.equals(other.c, c), "zero does no arithmetic");
+    }
+    for (Object invalid : new Object[] {null, true, "90", 89, -90, 360, 90.01, Double.NaN, Double.POSITIVE_INFINITY})
+      expect(photoDisplayRotation("camera-photo", invalid) == 0, "invalid or absent rotation is not coerced " + invalid);
+    for (Object source : new Object[] {null, "import", "camera-photo ", true, "synthetic"})
+      expect(photoDisplayRotation(source, 90) == 0, "unrelated source is not oriented " + source);
+  }
+
   static void surface() throws Exception {
     List<View> v = Arrays.asList(plane(-.06, false), plane(0, false), plane(.06, false));
     int[] stats = ReconScene.verify(v, () -> {});
@@ -380,6 +439,7 @@ public final class CoreTests {
 
   public static void main(String[] args) throws Exception {
     projection();
+    photoOrientation();
     surface();
     neural();
     provenance();

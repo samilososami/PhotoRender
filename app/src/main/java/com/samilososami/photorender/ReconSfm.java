@@ -444,7 +444,17 @@ final class ReconSfm implements AutoCloseable {
       }
       if (regs.size() == before) break;
     }
-    return verifyRegistered(frames, regs, distance(a.v.c, b.v.c), tick);
+    int seedDisplayRotation = a.v.displayRotation;
+    int count = verifyRegistered(frames, regs, distance(a.v.c, b.v.c), tick);
+    // Seed world axes still define the registration even if the seed itself was pruned.
+    // Once sparse camera-Z landmarks are populated and no SfM maps are used again,
+    // a rigid global quarter-turn preserves every projection before stereo/fusion.
+    if (seedDisplayRotation != 0) {
+      ArrayList<View> survivors = new ArrayList<>();
+      for (F frame : frames) if (frame.v.r != null) survivors.add(frame.v);
+      orientPhotoWorld(survivors, seedDisplayRotation);
+    }
+    return count;
   }
 
   // Photo-only coordinates are arbitrary. A translated seed fixes their scale within

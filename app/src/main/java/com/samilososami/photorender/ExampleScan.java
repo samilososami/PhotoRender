@@ -56,11 +56,15 @@ final class ExampleScan {
     JSONObject result = new JSONObject(new String(raw, StandardCharsets.UTF_8));
     if (!StoredModel.recordedMetadata(result.opt("vertices"), result.opt("faces"), result.opt("metric")))
       throw new IOException("Missing reference geometry metadata.");
-    if (WorkspaceRescue.present(d)) {
-      JSONObject existing = referenceCache(base, d);
+    JSONObject existing = WorkspaceRescue.present(d) ? referenceCache(base, d) : null;
+    ReferenceAsset.Fingerprint geometry = ReferenceAsset.stream(
+        a.open(ASSETS + "/model.ply"), null, ReferenceAsset.MAX_BUNDLED_BYTES);
+    if (existing != null) {
       boolean matches = false;
       try {
-        matches = ProjectStore.hasModel(d) && Arrays.equals(raw, ResultMetadata.bytes(new File(d, "result.json")));
+        matches = ProjectStore.hasModel(d)
+            && Arrays.equals(raw, ResultMetadata.bytes(new File(d, "result.json")))
+            && ReferenceAsset.matches(new File(d, "model.ply"), geometry);
       } catch (IOException unavailable) {
         // Known disposable cache only: regenerate below, never parse an unbounded sidecar.
       }
@@ -76,9 +80,8 @@ final class ExampleScan {
       if (!new File(tmp, "frames").mkdirs()) throw new IOException("Cannot cache the example model.");
       try (InputStream s = new BufferedInputStream(a.open(ASSETS + "/model.ply"), 65536);
           FileOutputStream o = new FileOutputStream(new File(tmp, "model.ply"))) {
-        byte[] b = new byte[65536];
-        int n;
-        while ((n = s.read(b)) != -1) o.write(b, 0, n);
+        if (!geometry.same(ReferenceAsset.stream(s, o, geometry.size)))
+          throw new IOException("The bundled reference changed while copying.");
         o.getFD().sync();
       }
       Files.write(new File(tmp, "result.json").toPath(), raw);

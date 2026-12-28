@@ -894,7 +894,7 @@ public final class ViewerActivity extends Activity {
     if (state.mesh == null) return fraction + "%";
     double v = ViewerCrop.coordinate(state.mesh, axis, fraction);
     return String.format(Locale.US, "%.4g", v)
-        + (state.result.optBoolean("metric") ? " m" : " u")
+        + (Boolean.TRUE.equals(ModelFacts.metric(state.result.opt("metric"))) ? " m" : " u")
         + "  ·  "
         + fraction
         + "%";
@@ -931,7 +931,7 @@ public final class ViewerActivity extends Activity {
       return;
     }
     double step = ViewerSurface.gridStep(ViewerSurface.radius(state.mesh));
-    boolean metric = state.result.optBoolean("metric", false);
+    boolean metric = Boolean.TRUE.equals(ModelFacts.metric(state.result.opt("metric")));
     String unit = metric ? " m" : " units";
     if (metric && step < .01) {
       step *= 1000;

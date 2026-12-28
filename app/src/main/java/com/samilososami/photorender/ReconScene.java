@@ -27,6 +27,50 @@ final class ReconScene {
         : SMOOTHED;
   }
 
+  /**
+   * Only native camera captures carry a display-relative rotation. Do not coerce JSON
+   * strings, booleans or other labels, and do not infer gravity from an imported image.
+   */
+  static int photoDisplayRotation(Object source, Object rotation) {
+    if (!("camera-photo".equals(source) || "camera-tracked".equals(source))
+        || !(rotation instanceof Number)) return 0;
+    double degrees = ((Number) rotation).doubleValue();
+    return degrees == 90 || degrees == 180 || degrees == 270 ? (int) degrees : 0;
+  }
+
+  private static double[] displayAxes(int degrees) {
+    switch (degrees) {
+      case 90: return new double[] {0, 1};
+      case 180: return new double[] {-1, 0};
+      case 270: return new double[] {0, -1};
+      default: return new double[] {1, 0};
+    }
+  }
+
+  /**
+   * Change only the global SfM reference basis. Display rotation is clockwise in the
+   * raw raster (Y down), hence clockwise around the seed's world Z (Y up). Coordinates
+   * C become Q C, and world-to-camera R becomes R Q^T. Intrinsics and feature-depth
+   * scalars remain unchanged. The original seed need not survive the final gate.
+   */
+  static void orientPhotoWorld(List<View> views, int degrees) {
+    if (degrees != 90 && degrees != 180 && degrees != 270) return;
+    double[] axes = displayAxes(degrees);
+    double cos = axes[0], sin = axes[1];
+    for (View v : views) {
+      if (v.r == null || v.c == null || v.metric) continue;
+      double x = v.c[0], y = v.c[1];
+      v.c[0] = cos * x + sin * y;
+      v.c[1] = -sin * x + cos * y;
+      for (int i = 0; i < 9; i += 3) {
+        x = v.r[i];
+        y = v.r[i + 1];
+        v.r[i] = cos * x + sin * y;
+        v.r[i + 1] = -sin * x + cos * y;
+      }
+    }
+  }
+
   interface Tick {
     void run() throws Exception;
   }
@@ -42,6 +86,7 @@ final class ReconScene {
     float[] featureDepth; // independent projected 3D feature depths (sparse)
     double[] target;
     boolean metric;
+    int displayRotation; // Native RGB display clockwise rotation, photo-only SfM seed convention.
     String depthSource = "";
 
     View(String id, int w, int h, int[] rgb, double[] k) {

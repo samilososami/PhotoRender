@@ -47,7 +47,9 @@ public final class ModelAndFrameUiTest {
     check(
         ModelFacts.metric(null) == null
             && ModelFacts.scale(null).equals("Unknown scale")
-            && ModelFacts.metric("false") == null,
+            && ModelFacts.metric("false") == null
+            && ModelFacts.metric("true") == null
+            && ModelFacts.metric(1) == null,
         "missing or malformed metric flag must be unknown, never relative");
     check(
         ModelFacts.scale(false).equals("Relative scale")
