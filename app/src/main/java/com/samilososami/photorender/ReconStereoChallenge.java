@@ -41,6 +41,20 @@ final class ReconStereoChallenge {
     return probe;
   }
 
+  // For a small footprint, only add a new veto when the prior itself has enough
+  // cross-view support that it could survive as geometry. An isolated erroneous
+  // patch which already has no witness should remain for the usual fusion gates.
+  private static boolean priorWitness(View a, double[] point, List<View> near, double[] uv) {
+    for (View b : near) {
+      if (!distinctWitness(a, b, point)) continue;
+      b.project(point, uv);
+      int j = b.index(uv[0], uv[1]);
+      if (uv[2] > 0 && j >= 0 && b.support[j] >= STEREO
+          && Math.abs(b.z[j] - uv[2]) <= Math.max(.022, uv[2] * .075)) return true;
+    }
+    return false;
+  }
+
   static final class Result {
     int tested, verified, conflictingViews;
     boolean contradictory;
@@ -83,24 +97,33 @@ final class ReconStereoChallenge {
     out.verified = stats[STEREO];
     if (out.verified < 128) return out;
 
-    double[] point = new double[3], prior = new double[3], uv = new double[3], old = new double[3];
+    double[] point = new double[3], prior = new double[3], uv = new double[3], old = new double[3], witnessUv = new double[3];
     ArrayList<View> conflicting = new ArrayList<>();
     for (int k = 0; k < probes.size(); k++) {
       tick.run();
       View probe = probes.get(k), a = selected.get(k);
       List<View> near = neighbors(probe, probes, 8);
-      int supported = 0, estimated = 0, conflicts = 0;
+      int estimated = 0;
+      for (byte kind : a.support) if (kind == SMOOTHED) estimated++;
+      // A 65% conflict in a >=16% footprint necessarily qualifies for the
+      // earlier 10%-of-image guard; only inspect potential fusion for smaller footprints.
+      boolean smallFootprint = estimated < a.n * .16;
+      List<View> priorNear = smallFootprint ? neighbors(a, views, 8) : Collections.emptyList();
+      int supported = 0, conflicts = 0;
+      int candidateSupport = 0, contradictedSupport = 0;
       int[] cells = new int[16];
       for (int i = 0; i < a.n; i++) {
         if ((i & 4095) == 0) tick.run();
         if (a.support[i] != SMOOTHED) continue;
-        estimated++;
+        if (smallFootprint) a.world(i % a.w, i / a.w, a.z[i], prior);
+        boolean potentiallyFused = smallFootprint && priorWitness(a, prior, priorNear, witnessUv);
+        if (potentiallyFused) candidateSupport++;
         if (probe.support[i] != STEREO) continue;
         supported++;
         // Require gross depth disagreement rather than rejecting modest depth noise.
         if (Math.abs(probe.z[i] - a.z[i]) <= .25 * Math.min(probe.z[i], a.z[i])) continue;
         probe.world(i % a.w, i / a.w, probe.z[i], point);
-        a.world(i % a.w, i / a.w, a.z[i], prior);
+        if (!smallFootprint) a.world(i % a.w, i / a.w, a.z[i], prior);
         boolean independent = false;
         for (View b : near) {
           if (!distinctWitness(probe, b, point)) continue;
@@ -118,12 +141,18 @@ final class ReconStereoChallenge {
         }
         if (!independent) continue;
         conflicts++;
+        if (potentiallyFused) contradictedSupport++;
         cells[(i / a.w * 4 / a.h) * 4 + (i % a.w * 4 / a.w)]++;
       }
       int spread = 0;
       for (int n : cells) if (n >= 12) spread++;
-      if (conflicts >= 64 && conflicts >= a.n * .10 && conflicts >= estimated * .30
-          && conflicts >= supported * .70
+      boolean substantial = conflicts >= a.n * .10 && conflicts >= estimated * .30;
+      // A mostly wrong, corroborated estimated footprint can supply the entire
+      // resulting mesh even if it occupies <10% of the camera image. Maintain
+      // the spatial spread, absolute count and independent-parallax requirements.
+      boolean footprint = smallFootprint && conflicts >= estimated * .65
+          && contradictedSupport >= 64 && contradictedSupport >= candidateSupport * .70;
+      if (conflicts >= 64 && (substantial || footprint) && conflicts >= supported * .70
           && spread >= 4) {
         conflicting.add(probe);
       }

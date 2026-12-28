@@ -122,3 +122,19 @@ A controlled textured plane at true axial Z=1 m is seen at three calibrated came
 | Mixed independent reference and matching estimated depth | 2 | 9,792 | 0 | Existing fusion route |
 
 The desktop tests additionally confirm the raw-only, photo-only and sparse-input bypass, and no mutation of any input depth or support maps. Run `tests/reconstruction/run.sh`. Generate independently textured equivalent Android fixtures with `python3 tests/reconstruction/estimated_depth_challenge.py`. An inconclusive challenge, especially on blank or low-parallax surfaces, is not proof of correct depth. All tests are controlled synthetic data, not an ARCore capture or a report of how often real depth errors occur.
+
+### Follow-up: substantial contradiction within a narrow estimated footprint (host JVM)
+
+The preceding Android partial control (a vertical strip of estimated depth covering 8% of the image) published 1,148 vertices, all at Z=-2 m, even though its independent textured reference plane was at Z=-1 m. All 18,144 temporary stereo verifications were available, but the prior guard required contradictory pixels to occupy at least 10% of the entire image. The revised narrow-footprint check requires a majority of the available estimated footprint to conflict, enough cross-view agreement of the contradicted estimates themselves to plausibly survive as geometry, and the same absolute support, spatial spread, and displaced independent-parallax checks. Its matching full-depth controls are unchanged; no stereo evidence means no additional rejection.
+
+| Additional controlled inputs (desktop JVM) | Challenged views | Verified temporary stereo samples | Contradicting views | New challenge gate |
+|---|---:|---:|---:|---|
+| 8% biased estimated strip, textured | 3 | 18,144 | 3 | Rejects before fusion |
+| 8% matching estimated strip, textured | 3 | 18,144 | 0 | Does not veto |
+| 8% biased estimated strip, textureless | 3 | 0 | 0 | Inconclusive; does not veto |
+| 8% biased estimated strips, independent correct center reference | 2 | 9,792 | 0 | Does not veto unsupported prior |
+| 8% matching estimated strips, independent correct center reference | 2 | 9,792 | 0 | Does not veto |
+
+The host suite now exercises 73 estimated-depth assertions, including unchanged input support/depth masks. "Does not veto" is a result of the challenge itself, not proof that the full reconstruction will succeed or that depth is accurate; the unchanged downstream fusion checks still apply. The expanded fixture generator produces JPEG/depth/pose inputs for these separate Android controls.
+
+The physically matching sparse positive follows the same world strip across the displaced camera projections. Retaining a fixed image-centered stripe at true 1 m would provide no overlapping depth footprint and failed the unchanged downstream fusion gate in both builds. The earlier biased stripe's files remain byte-identical. An additional desktop direct-core A/B on the generated JPEG/depth controls (same pose, intrinsics, stereo challenger, cross-view depth verification and TSDF extraction; no Android runtime or neural inference) rejected the biased strip in the revised build; its prior build had generated 1,148 vertices/1,630 faces at the wrong depth. The corrected world-aligned positive produced 2,624 vertices/4,890 faces at exactly Z=-1 m under both builds. Six accepted control meshes, including both world-aligned positives, were byte-identical across versions. The mixed biased narrow control had insufficient surviving direct depth views under both builds; the new challenge does not spuriously veto the remaining independent observation.

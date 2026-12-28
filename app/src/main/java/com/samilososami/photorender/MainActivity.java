@@ -39,6 +39,8 @@ public class MainActivity extends Activity {
   private static final ExecutorService RESCUE_IO = Executors.newSingleThreadExecutor();
   private static volatile String localRescuePath = "";
   private File scan;
+  private final ProjectModalScope modalScope = new ProjectModalScope();
+  private AlertDialog projectModal;
   private String formName = "", formMode = "object", formQuality = "balanced";
   private boolean watching = false, resumed = false, prompting = false;
   private Typeface normal, heavy;
@@ -125,6 +127,14 @@ public class MainActivity extends Activity {
   protected void onNewIntent(Intent i) {
     super.onNewIntent(i);
     setIntent(i);
+    if (i != null && "photorender.OPEN".equals(i.getAction())) {
+      dismissProjectModal();
+      // A pending notification-permission continuation also belongs to its original screen.
+      // External document/camera results keep their independently bound original targets.
+      pendingSource = null;
+      pendingRenderDir = null;
+      prompting = false;
+    }
     applyIntent(i);
     draw(false);
   }
@@ -300,6 +310,7 @@ public class MainActivity extends Activity {
   }
 
   private void go(int next) {
+    if (page != next) dismissProjectModal();
     page = next;
     draw(false);
   }
@@ -647,7 +658,35 @@ public class MainActivity extends Activity {
             + " files.");
   }
 
+  private ProjectModalScope.Token beginProjectModal(File target) {
+    return modalScope.begin(target == null ? null : target.getPath(), page);
+  }
+
+  private boolean modalCurrent(ProjectModalScope.Token token) {
+    return !isFinishing() && !isDestroyed()
+        && modalScope.allows(token, scan == null ? null : scan.getPath(), page);
+  }
+
+  private void showProjectModal(AlertDialog dialog, ProjectModalScope.Token token) {
+    AlertDialog previous = projectModal;
+    projectModal = dialog;
+    if (previous != null && previous != dialog) previous.dismiss();
+    dialog.setOnDismissListener(ignored -> {
+      modalScope.end(token);
+      if (projectModal == dialog) projectModal = null;
+    });
+    dialog.show();
+  }
+
+  private void dismissProjectModal() {
+    modalScope.clear();
+    AlertDialog previous = projectModal;
+    projectModal = null;
+    if (previous != null) previous.dismiss();
+  }
+
   private void rescueDialog(File d) {
+    ProjectModalScope.Token scope = beginProjectModal(d);
     LinearLayout fields = col();
     pad(fields, 22, 6, 22, 10);
     EditText name = new EditText(this);
@@ -685,6 +724,7 @@ public class MainActivity extends Activity {
                 .getButton(-1)
                 .setOnClickListener(
                     v -> {
+                      if (!modalCurrent(scope)) { dialog.dismiss(); return; }
                       String n = name.getText().toString().trim();
                       int checked = modes.getCheckedRadioButtonId();
                       if (n.isEmpty()) {
@@ -698,7 +738,7 @@ public class MainActivity extends Activity {
                       dialog.dismiss();
                       recoverDamaged(d, n, checked == object.getId() ? "object" : "room");
                     }));
-    dialog.show();
+    showProjectModal(dialog, scope);
   }
 
   private void recoverDamaged(File d, String name, String mode) {
@@ -808,7 +848,8 @@ public class MainActivity extends Activity {
   }
 
   private void confirmDamagedDelete(File d) {
-    new AlertDialog.Builder(this)
+    ProjectModalScope.Token scope = beginProjectModal(d);
+    AlertDialog confirmation = new AlertDialog.Builder(this)
         .setTitle("Delete damaged workspace " + shortWorkspace(d) + "?")
         .setMessage(
             "This permanently removes the selected original workspace, including its local source"
@@ -818,6 +859,7 @@ public class MainActivity extends Activity {
         .setPositiveButton(
             "Delete workspace",
             (dialog, which) -> {
+              if (!modalCurrent(scope)) return;
               if (!localRescuePath.isEmpty() || ProjectStore.rescueBusy(d)) {
                 alert("Workspace busy", "Wait for the current local operation to finish.");
                 return;
@@ -854,7 +896,8 @@ public class MainActivity extends Activity {
                     }
                   });
             })
-        .show();
+        .create();
+    showProjectModal(confirmation, scope);
   }
 
   private static class Record {
@@ -1183,6 +1226,7 @@ public class MainActivity extends Activity {
 
   private void goToFrameDialog(int count) {
     File selectedProject = scan;
+    ProjectModalScope.Token scope = beginProjectModal(selectedProject);
     LinearLayout layout = col();
     pad(layout, 22, 6, 22, 6);
     desc(layout, "Enter a frame number from 1 to " + count + ".");
@@ -1209,11 +1253,11 @@ public class MainActivity extends Activity {
                 .getButton(-1)
                 .setOnClickListener(
                     v -> {
-                      if (!selectedProject.equals(scan)) {
+                      if (!modalCurrent(scope)) {
                         dialog.dismiss();
                         return;
                       }
-                      int length = ProjectStore.frames(scan).length;
+                      int length = ProjectStore.frames(selectedProject).length;
                       int target = FrameNavigation.index(number.getText().toString(), length);
                       if (target < 0) {
                         number.setError("Enter a whole number from 1 to " + length + ".");
@@ -1223,7 +1267,7 @@ public class MainActivity extends Activity {
                       frameIndex = target;
                       go(FRAMES);
                     }));
-    dialog.show();
+    showProjectModal(dialog, scope);
   }
 
   private void form() {
@@ -1452,6 +1496,7 @@ public class MainActivity extends Activity {
         try {
           File captured = ProjectStore.checked(this, path);
           ProjectStore.finishCapture(captured);
+          if (!captured.equals(scan) || page != PROJECT) dismissProjectModal();
           scan = captured;
           page = PROJECT;
         } catch (Exception e) {
@@ -1484,6 +1529,7 @@ public class MainActivity extends Activity {
               throw new IOException("Another project is importing photos. Select them again later.");
             // Return to the destination the user originally chose rather than silently importing
             // into a project opened by a notification while the system picker was outstanding.
+            if (!target.equals(scan) || page != PROJECT) dismissProjectModal();
             scan = target;
             page = PROJECT;
           }
@@ -1831,12 +1877,14 @@ public class MainActivity extends Activity {
       body.addView(
           plain(
               "Review all " + all.size() + " model notes  ›",
-              () ->
-                  new AlertDialog.Builder(this)
+              () -> {
+                ProjectModalScope.Token scope = beginProjectModal(scan);
+                showProjectModal(new AlertDialog.Builder(this)
                       .setTitle("Reconstruction notes")
                       .setMessage("•  " + String.join("\n\n•  ", all))
                       .setPositiveButton("Close", null)
-                      .show()),
+                      .create(), scope);
+              }),
           lp(-1, -2));
     }
     space(body, 8);
@@ -1900,15 +1948,20 @@ public class MainActivity extends Activity {
 
   private void qualityDialog() {
     try {
-      JSONObject j = ProjectStore.read(scan);
-      new AlertDialog.Builder(this)
+      File target = ProjectStore.checked(this, scan.getPath());
+      JSONObject j = ProjectStore.read(target);
+      ProjectModalScope.Token scope = beginProjectModal(target);
+      AlertDialog dialog = new AlertDialog.Builder(this)
           .setTitle("Reconstruction quality")
           .setSingleChoiceItems(
               new String[] {"Balanced · lower memory use", "Detail · higher memory use"},
               "detail".equals(j.optString("quality")) ? 1 : 0,
               (dlg, k) -> {
+                if (!modalCurrent(scope)) { dlg.dismiss(); return; }
                 try {
-                  ProjectStore.patch(scan, "quality", k == 1 ? "detail" : "balanced");
+                  File original = ProjectStore.checked(this, target.getPath());
+                  if (isBusy(ProjectStore.read(original))) throw new IOException("Wait for the current project operation to finish.");
+                  ProjectStore.patch(original, "quality", k == 1 ? "detail" : "balanced");
                   dlg.dismiss();
                   draw(true);
                 } catch (Exception e) {
@@ -1916,7 +1969,8 @@ public class MainActivity extends Activity {
                 }
               })
           .setNegativeButton("Cancel", null)
-          .show();
+          .create();
+      showProjectModal(dialog, scope);
     } catch (Exception e) {
       alert("Couldn’t open settings", ProjectStore.message(e));
     }
@@ -1950,6 +2004,7 @@ public class MainActivity extends Activity {
 
   private void chooseSource(FrameSources sources) {
     File project = scan;
+    ProjectModalScope.Token scope = beginProjectModal(project);
     List<FrameSources.Choice> choices = sources.choices();
     ScrollView list = new ScrollView(this);
     LinearLayout content = col();
@@ -1977,8 +2032,9 @@ public class MainActivity extends Activity {
           LINE,
           4,
           () -> {
+            boolean current = modalCurrent(scope);
             dialog.dismiss();
-            if (project.equals(scan)) confirmSource(choice.source);
+            if (current) confirmSource(choice.source);
           });
       option.setContentDescription(
           title
@@ -2011,7 +2067,7 @@ public class MainActivity extends Activity {
       content.addView(option, lp(-1, -2));
       space(content, 8);
     }
-    dialog.show();
+    showProjectModal(dialog, scope);
   }
 
   private void confirmSource(String source) {
@@ -2121,7 +2177,8 @@ public class MainActivity extends Activity {
       alert("Couldn’t stop reconstruction", ProjectStore.message(e));
       return;
     }
-    new AlertDialog.Builder(this)
+    ProjectModalScope.Token scope = beginProjectModal(target);
+    AlertDialog dialog = new AlertDialog.Builder(this)
         .setTitle(imp ? "Stop importing photos?" : "Cancel reconstruction?")
         .setMessage(
             imp
@@ -2131,6 +2188,7 @@ public class MainActivity extends Activity {
         .setPositiveButton(
             imp ? "Stop import" : "Cancel reconstruction",
             (d, k) -> {
+              if (!modalCurrent(scope)) return;
               if (imp) {
                 if (target.equals(PhotoImport.current)) PhotoImport.stop = true;
               } else
@@ -2144,7 +2202,8 @@ public class MainActivity extends Activity {
                   alert("Couldn’t stop reconstruction", ProjectStore.message(e));
                 }
             })
-        .show();
+        .create();
+    showProjectModal(dialog, scope);
   }
 
   private void viewer() {
@@ -2160,21 +2219,27 @@ public class MainActivity extends Activity {
   }
 
   private void manage() {
-    new AlertDialog.Builder(this)
+    File target = scan;
+    ProjectModalScope.Token scope = beginProjectModal(target);
+    AlertDialog dialog = new AlertDialog.Builder(this)
         .setTitle("Manage project")
         .setItems(
             new String[] {"Rename", "Delete project"},
             (d, k) -> {
-              if (k == 0) rename();
-              else delete();
+              if (!modalCurrent(scope)) return;
+              if (k == 0) rename(target);
+              else delete(target);
             })
         .setNegativeButton("Close", null)
-        .show();
+        .create();
+    showProjectModal(dialog, scope);
   }
 
-  private void rename() {
+  private void rename(File target) {
     try {
-      JSONObject j = ProjectStore.read(scan);
+      File original = ProjectStore.checked(this, target.getPath());
+      JSONObject j = ProjectStore.read(original);
+      ProjectModalScope.Token scope = beginProjectModal(original);
       EditText field = new EditText(this);
       field.setSingleLine(true);
       field.setText(j.optString("name"));
@@ -2196,30 +2261,34 @@ public class MainActivity extends Activity {
                   .getButton(-1)
                   .setOnClickListener(
                       v -> {
+                        if (!modalCurrent(scope)) { dialog.dismiss(); return; }
                         String n = field.getText().toString().trim();
                         if (n.isEmpty()) {
                           field.setError("Enter a name");
                           return;
                         }
                         try {
-                          ProjectStore.patch(scan, "name", n);
+                          File checked = ProjectStore.checked(this, original.getPath());
+                          if (isBusy(ProjectStore.read(checked))) throw new IOException("Wait for the current project operation to finish.");
+                          ProjectStore.patch(checked, "name", n);
                           dialog.dismiss();
                           draw(true);
                         } catch (Exception e) {
                           alert("Couldn’t rename project", ProjectStore.message(e));
                         }
                       }));
-      dialog.show();
+      showProjectModal(dialog, scope);
     } catch (Exception e) {
       alert("Couldn’t rename project", ProjectStore.message(e));
     }
   }
 
-  private void delete() {
+  private void delete(File target) {
     try {
-      File d = ProjectStore.checked(this, scan.getPath());
+      File d = ProjectStore.checked(this, target.getPath());
       JSONObject j = ProjectStore.read(d);
-      new AlertDialog.Builder(this)
+      ProjectModalScope.Token scope = beginProjectModal(d);
+      AlertDialog dialog = new AlertDialog.Builder(this)
           .setTitle("Delete “" + j.optString("name") + "”?")
           .setMessage(
               "This permanently removes its local frames and models. Files you imported from or"
@@ -2228,17 +2297,21 @@ public class MainActivity extends Activity {
           .setPositiveButton(
               "Delete",
               (dlg, k) -> {
-                if (d.equals(PhotoImport.current) || d.equals(ReconstructionService.current))
-                  return;
+                if (!modalCurrent(scope)) return;
                 try {
-                  ProjectStore.erase(d);
+                  File original = ProjectStore.checked(this, d.getPath());
+                  JSONObject current = ProjectStore.read(original);
+                  if (isBusy(current) || current.has("captureBaseline"))
+                    throw new IOException("Wait for the current project operation to finish.");
+                  ProjectStore.erase(original);
                   scan = null;
                   go(HOME);
                 } catch (Exception e) {
                   alert("Couldn’t delete project", ProjectStore.message(e));
                 }
               })
-          .show();
+          .create();
+      showProjectModal(dialog, scope);
     } catch (Exception e) {
       alert("Couldn’t delete project", ProjectStore.message(e));
     }

@@ -20,6 +20,10 @@ def main():
         ("estimated-challenge-mixed-biased", 2000, True, True, False),
         ("estimated-challenge-mixed-good", 1000, True, True, False),
         ("estimated-challenge-partial", 2000, True, False, True),
+        ("estimated-challenge-partial-good", 1000, True, False, True),
+        ("estimated-challenge-partial-blank", 2000, False, False, True),
+        ("estimated-challenge-partial-mixed", 2000, True, True, True),
+        ("estimated-challenge-partial-mixed-good", 1000, True, True, True),
     ]:
         directory = args.out / name
         frames = directory / "frames"
@@ -35,9 +39,13 @@ def main():
             Image.fromarray(raster).convert("RGB").save(frames / (stem + ".jpg"), quality=100)
             raw = mixed and shift == 0
             depth = np.full((h,w), 1000 if raw else mm, dtype="<u2")
-            if partial:
-                depth[:, :46] = 0
-                depth[:, 54:] = 0
+            if partial and not raw:
+                # A physically correct sparse positive must retain the same world
+                # strip in all three views; at Z=1 m the image displacement is shift.
+                # Preserve the historical biased image-centered strip exactly.
+                offset = shift if mm == 1000 else 0
+                depth[:, :46-offset] = 0
+                depth[:, 54-offset:] = 0
             depth.tofile(frames / (stem + ".depth"))
             (frames / (stem + ".json")).write_text(json.dumps({
                 "width": w, "height": h, "intrinsics": k,

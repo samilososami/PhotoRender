@@ -51,15 +51,30 @@ public final class StereoChallengeTest {
       require(failed,label+" actual gate rejects before fusion");
     }
   }
+  static List<View> stripe(float depth, boolean texture, boolean mixed) {
+    List<View> vs=plane(depth,texture,false,mixed);
+    for(int i=0;i<vs.size();i++){
+      View a=vs.get(i);
+      // The correct stripe follows the same world strip as the camera moves;
+      // the historical biased case deliberately retains the image-center strip.
+      int offset=depth==1f?(i-1)*12:0;
+      for(int y=0;y<a.h;y++)for(int x=0;x<a.w;x++)
+        if(a.support[x+y*a.w]==SMOOTHED && (x+offset<46||x+offset>=54)) a.support[x+y*a.w]=0;
+    }
+    return vs;
+  }
   public static void main(String[] args)throws Exception{
     check("biased",plane(2,true,false,false),true,true);
     check("matching",plane(1,true,false,false),false,true);
     check("textureless",plane(2,false,false,false),false,true);
     check("sparse",plane(2,true,true,false),false,false);
-    List<View> partial=plane(2,true,false,false);
-    for(View a:partial)for(int y=0;y<a.h;y++)for(int x=0;x<a.w;x++)
-      if (x<46||x>=54) a.support[x+y*a.w]=0; // 8%, cannot supply a whole-frame veto
-    check("partial",partial,false,true);
+    check("partial biased",stripe(2,true,false),true,true);
+    check("partial matching",stripe(1,true,false),false,true);
+    check("partial textureless",stripe(2,false,false),false,true);
+    // The full independent-reference center view is good. Neither isolated
+    // biased 8% strip has agreement with the other estimated camera.
+    check("partial biased + independent",stripe(2,true,true),false,true);
+    check("partial matching + independent",stripe(1,true,true),false,true);
     check("mixed matching",plane(1,true,false,true),false,true);
     check("mixed biased",plane(2,true,false,true),true,true);
     check("no prior",plane(0,true,false,false),false,false);
