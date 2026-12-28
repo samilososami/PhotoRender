@@ -354,7 +354,7 @@ final class ProjectStore {
         duplicates, skipped, reason);
     if (outcome.changed) {
       j.put("status", outcome.status(j.optString("status")));
-      j.put("stage", outcome.stage(j.optString("stage"), hasModel(d)));
+      j.put("stage", outcome.stage(j.optString("stage"), hasStoredModel(d, j)));
     }
     j.put("importFeedback", outcome.feedback);
     j.remove("importBaseline");
@@ -371,7 +371,7 @@ final class ProjectStore {
           && !d.equals(ReconstructionService.current)
           && !Arrays.asList("draft", "queued", "rendering").contains(j.optString("status"))) {
         patch(d, "status", "draft", "stage", "Source photos changed."
-            + (hasModel(d) ? " Previous model retained." : ""));
+            + (hasStoredModel(d, j) ? " Previous model retained." : ""));
       }
     } catch (Exception e) {
       android.util.Log.w("PhotoRender", "Import checkpoint will reconcile on return", e);
@@ -405,7 +405,7 @@ final class ProjectStore {
           added > 0
               ? added + " new frame" + (added == 1 ? "" : "s") + " saved."
               : "Saved source frames changed.";
-      if (hasModel(d)) stage += " Previous model retained.";
+      if (hasStoredModel(d, j)) stage += " Previous model retained.";
       patch(
           d,
           "status",
@@ -573,8 +573,26 @@ final class ProjectStore {
         });
   }
 
+  /** Publication requires both nonempty regular outputs. Do not use for stored-file inspection. */
   static boolean hasModel(File d) {
-    return new File(d, "model.ply").length() > 0 && new File(d, "result.json").length() > 0;
+    return WorkspaceRescue.hasSavedModel(d);
+  }
+
+  static boolean activePublication(File d, JSONObject j) {
+    String status = j.optString("status");
+    return d.equals(ReconstructionService.current) || status.equals("queued") || status.equals("rendering");
+  }
+
+  static boolean hasStoredModel(File d, JSONObject j) {
+    return StoredModel.inspectable(d, activePublication(d, j));
+  }
+
+  static JSONObject modelMetadata(File d) {
+    try {
+      return new JSONObject(ResultMetadata.read(new File(d, "result.json")));
+    } catch (Exception unavailable) {
+      return null;
+    }
   }
 
   static void changed(Context c, File d) {

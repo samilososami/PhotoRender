@@ -24,3 +24,5 @@ SCORE_WAV=promo/renders/score.wav SCORE_GAIN_DB=4 promo/delivery.sh \
 ```
 
 Source SHA-256 prefixes: library screenshot `3599176fb490`, viewer screen recording `52023d448593`, Android pottery PLY `f890b114fc85`, Android room PLY `54a190b155ed`.
+
+The opening plate stamp was moved just above the ceramic so its complete label stays legible throughout the first shot. The final master update replaces only frames 0–155 (5.2 seconds), reusing the existing IDR at the next shot. Decoded frame hashes confirm all 894 remaining frames and all 1,050 frame timestamps are unchanged; the original AAC packet stream is byte-identical. The 720p silent preview was regenerated from the corrected silent master.

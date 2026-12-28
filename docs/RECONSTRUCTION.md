@@ -63,3 +63,7 @@ by absolute distance. No metric distance or accuracy is inferred. Identified rep
 not increase the surviving-view count, the registration fraction, or downstream
 fusion weight. An ambiguous low-parallax scan may now be rejected; move to a
 different position rather than only turning the phone.
+
+Exported PLY and GLB are observed-surface meshes, not guaranteed closed, manifold or ready for solid modeling/3D printing. Independent topology inspection of actual emulator outputs found edges shared by more than two faces (45 in the calibrated pottery example, 345 in the painted photo-only example and 253 in the partial physical TUM photo-only room). This differs from open boundaries. Blender imports the actual geometry and colours, but operations requiring a watertight manifold surface can need mesh repair. PhotoRender does not automatically invent caps or unseen faces.
+
+Run `python3 tests/reconstruction/mesh_topology.py <model.ply> [more-models.ply ...]` to inspect boundary and non-manifold edge counts, zero-area triangles and finite coordinates without modifying exported geometry.

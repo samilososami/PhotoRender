@@ -37,26 +37,43 @@ final class ExampleScan {
     }
   }
 
+  private static JSONObject referenceCache(File base, File d) throws Exception {
+    File local = WorkspaceRescue.child(base, d.getPath());
+    JSONObject record = ProjectStore.read(local);
+    String name = record.optString("name");
+    if (!Boolean.TRUE.equals(record.opt("reference")) || !Boolean.TRUE.equals(record.opt("synthetic"))
+        || !(name.equals("Synthetic pottery") || name.equals("Pottery · synthetic example"))
+        || ProjectStore.activePublication(local, record) || local.equals(PhotoImport.current)
+        || !StoredModel.disposableReferenceFiles(local))
+      throw new IOException("The example location contains other saved data. Nothing was replaced.");
+    return record;
+  }
+
   static synchronized File ensure(Context c) throws Exception {
     File base = ProjectStore.root(c), d = new File(base, ID);
     AssetManager a = c.getAssets();
-    byte[] raw = read(a.open(ASSETS + "/result.json"), 1 << 20);
+    byte[] raw = read(a.open(ASSETS + "/result.json"), ResultMetadata.MAX_BYTES);
     JSONObject result = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-    if (result.optInt("vertices", 0) < 1) throw new IOException("Missing reference geometry.");
-    if (d.isDirectory()
-        && ProjectStore.hasModel(d)
-        && Arrays.equals(raw, Files.readAllBytes(new File(d, "result.json").toPath()))) {
-      JSONObject existing = ProjectStore.read(d);
-      if (!existing.optBoolean("reference")) throw new IOException("Example location is already occupied.");
-      if ("Pottery · synthetic example".equals(existing.optString("name"))) {
-        ProjectStore.patch(d, "name", "Synthetic pottery");
+    if (!StoredModel.recordedMetadata(result.opt("vertices"), result.opt("faces"), result.opt("metric")))
+      throw new IOException("Missing reference geometry metadata.");
+    if (WorkspaceRescue.present(d)) {
+      JSONObject existing = referenceCache(base, d);
+      boolean matches = false;
+      try {
+        matches = ProjectStore.hasModel(d) && Arrays.equals(raw, ResultMetadata.bytes(new File(d, "result.json")));
+      } catch (IOException unavailable) {
+        // Known disposable cache only: regenerate below, never parse an unbounded sidecar.
       }
-      return d;
+      if (matches) {
+        if ("Pottery · synthetic example".equals(existing.optString("name")))
+          ProjectStore.patch(d, "name", "Synthetic pottery");
+        return d;
+      }
     }
-    File tmp = new File(base, ".example-incoming");
-    if (tmp.exists()) ProjectStore.erase(tmp);
-    if (!new File(tmp, "frames").mkdirs()) throw new IOException("Cannot cache the example model.");
+    File tmp = Files.createTempDirectory(base.toPath(), ".example-incoming-").toFile();
+    File retired = null;
     try {
+      if (!new File(tmp, "frames").mkdirs()) throw new IOException("Cannot cache the example model.");
       try (InputStream s = new BufferedInputStream(a.open(ASSETS + "/model.ply"), 65536);
           FileOutputStream o = new FileOutputStream(new File(tmp, "model.ply"))) {
         byte[] b = new byte[65536];
@@ -75,12 +92,20 @@ final class ExampleScan {
               .put("status", "complete")
               .put("synthetic", true)
               .put("reference", true));
-      if (d.exists()) {
-        JSONObject j = ProjectStore.read(d);
-        if (!j.optBoolean("reference")) throw new IOException("This example’s location is in use.");
-        ProjectStore.erase(d);
+      if (WorkspaceRescue.present(d)) {
+        referenceCache(base, d);
+        retired = new File(base, ".example-retired-" + UUID.randomUUID());
+        Files.move(d.toPath(), retired.toPath(), StandardCopyOption.ATOMIC_MOVE);
       }
-      Files.move(tmp.toPath(), d.toPath(), StandardCopyOption.ATOMIC_MOVE);
+      try {
+        Files.move(tmp.toPath(), d.toPath(), StandardCopyOption.ATOMIC_MOVE);
+      } catch (Exception failed) {
+        if (retired != null && !WorkspaceRescue.present(d))
+          Files.move(retired.toPath(), d.toPath(), StandardCopyOption.ATOMIC_MOVE);
+        throw failed;
+      }
+      if (retired != null)
+        try { ProjectStore.erase(retired); } catch (IOException ignored) { }
       return d;
     } finally {
       if (tmp.exists())

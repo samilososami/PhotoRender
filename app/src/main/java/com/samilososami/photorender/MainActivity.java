@@ -461,10 +461,11 @@ public class MainActivity extends Activity {
     return new SimpleDateFormat("MMM d, yyyy", Locale.ENGLISH).format(new Date(time));
   }
 
-  private String state(JSONObject j) {
+  private String state(File d, JSONObject j, JSONObject result) {
     switch (j.optString("status")) {
       case "complete":
-        return "Model ready";
+        return StoredModel.completeLabel(ProjectStore.activePublication(d, j),
+            ProjectStore.hasStoredModel(d, j), metadataRecorded(result));
       case "queued":
         return "Queued";
       case "rendering":
@@ -474,6 +475,11 @@ public class MainActivity extends Activity {
       default:
         return "Draft";
     }
+  }
+
+  private static boolean metadataRecorded(JSONObject result) {
+    return result != null && StoredModel.recordedMetadata(
+        result.opt("vertices"), result.opt("faces"), result.opt("metric"));
   }
 
   private void home() throws Exception {
@@ -895,7 +901,9 @@ public class MainActivity extends Activity {
         + "  ·  "
         + count
         + (count == 1 ? " frame  ·  " : " frames  ·  ")
-        + (d.equals(PhotoImport.current) ? "Importing" : state(j));
+        + (d.equals(PhotoImport.current) ? "Importing" : state(d, j,
+            "complete".equals(j.optString("status")) && ProjectStore.hasStoredModel(d, j)
+                ? ProjectStore.modelMetadata(d) : null));
   }
 
   private View thumb(File meta, String mode) {
@@ -1411,7 +1419,7 @@ public class MainActivity extends Activity {
     String s = j.optString("status");
     return s.equals("queued")
         || s.equals("rendering")
-        || scan != null && scan.equals(PhotoImport.current);
+        || scan != null && (scan.equals(PhotoImport.current) || scan.equals(ReconstructionService.current));
   }
 
   @Override
@@ -1465,7 +1473,9 @@ public class MainActivity extends Activity {
         status = j.optString("status", "draft");
     boolean busy = isBusy(j),
         importing = scan.equals(PhotoImport.current),
-        model = ProjectStore.hasModel(scan);
+        model = ProjectStore.hasStoredModel(scan, j);
+    JSONObject metadata = model ? ProjectStore.modelMetadata(scan) : null;
+    boolean metadataRecorded = metadataRecorded(metadata);
     header("Library", () -> go(HOME));
     space(body, 15);
     section(
@@ -1479,7 +1489,7 @@ public class MainActivity extends Activity {
     dot.setBackground(bg(status.equals("error") ? ALERT : ACID, 0, 9));
     identity.addView(dot, lp(7, 7));
     gap(identity, 7);
-    identity.addView(text(importing ? "Importing" : state(j), 14, WHITE, heavy));
+    identity.addView(text(importing ? "Importing" : state(scan, j, metadata), 14, WHITE, heavy));
     gap(identity, 12);
     identity.addView(text("Stored on this device", 13, MUTED, normal));
     body.addView(identity, lp(-1, -2));
@@ -1581,14 +1591,15 @@ public class MainActivity extends Activity {
       JSONArray modelNotes = null;
       if (model) {
         try {
-          JSONObject r =
-              new JSONObject(ResultMetadata.read(new File(scan, "result.json")));
-          String unit = ModelFacts.scale(r.opt("metric"));
+          if (metadata == null) throw new IOException("Result metadata unavailable");
+          JSONObject r = metadata;
+          boolean countsRecorded = StoredModel.recordedCounts(r.opt("vertices"), r.opt("faces"));
+          String unit = ModelFacts.scale(countsRecorded ? r.opt("metric") : null);
           Integer vertices = ModelFacts.count(r.opt("vertices")),
               faces = ModelFacts.count(r.opt("faces"));
           section("MODEL", unit.toUpperCase(Locale.ENGLISH));
           space(body, 7);
-          if (vertices != null && faces != null) {
+          if (countsRecorded) {
             String count =
                 java.text.NumberFormat.getIntegerInstance(Locale.ENGLISH).format(vertices)
                     + " points";
@@ -1616,14 +1627,23 @@ public class MainActivity extends Activity {
           space(body, 5);
           desc(body, "Open the stored model to inspect its actual geometry counts.");
         }
+        if (!metadataRecorded) {
+          space(body, 6);
+          desc(body, "Stored geometry. Reconstruction details or scale are unverified.");
+        }
         space(body, 12);
         body.addView(
             call(
-                status.equals("complete") ? "Open 3D model" : "Open previous model",
+                status.equals("complete")
+                    ? (metadataRecorded ? "Open 3D model" : "Open stored model")
+                    : "Open previous model",
                 true,
                 this::viewer),
             lp(-1, -2));
         space(body, 10);
+      } else if (status.equals("complete")) {
+        desc(body, "The saved model file is missing or unavailable. Your source frames are kept.");
+        space(body, 12);
       }
       if (modelNotes != null && modelNotes.length() > 0) showModelNotes(modelNotes);
       FrameSources sources =
@@ -2101,6 +2121,9 @@ public class MainActivity extends Activity {
   private void viewer() {
     if (scan != null)
       try {
+        JSONObject j = recover(scan);
+        if (isBusy(j) || !ProjectStore.hasStoredModel(scan, j))
+          throw new IOException("No settled stored model is available. Reopen this project after the operation finishes.");
         startActivity(new Intent(this, ViewerActivity.class).putExtra(DIR, scan.getPath()));
       } catch (Exception e) {
         alert("Couldn’t open model", ProjectStore.message(e));

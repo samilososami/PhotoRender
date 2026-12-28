@@ -343,7 +343,7 @@ class Film:
                 h=size,
             )
             capret(d, 703, 100, 467, 501, "#7c847a")
-            stamp(d, 713, 113, "PL. 01   /   CERAMIC", INK)
+            stamp(d, 713, 68, "PL. 01   /   CERAMIC", INK)
             stamp(d, 47, 157, "AN ANDROID FIELD INSTRUMENT", INK)
             txt(d, 41, 219 + (1 - ease(t / 1.05)) * 24, "See the", 96, INK, HEAVY)
             txt(

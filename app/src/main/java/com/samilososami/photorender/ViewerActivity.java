@@ -81,12 +81,15 @@ public final class ViewerActivity extends Activity {
       worker.execute(
           () -> {
             try {
-              String t = ProjectStore.read(dir).optString("name", "Scan").trim();
-              JSONObject r = new JSONObject();
-              File meta = child(dir, "result.json");
-              try {
-                r = new JSONObject(ResultMetadata.read(meta));
-              } catch (Exception ignored) {
+              JSONObject project = ProjectStore.read(dir);
+              if (!ProjectStore.hasStoredModel(dir, project))
+                throw new IOException("No settled stored model is available. Reopen the project.");
+              String t = project.optString("name", "Scan").trim();
+              JSONObject r = ProjectStore.modelMetadata(dir);
+              if (r == null) r = new JSONObject().put("warnings", new JSONArray().put(
+                  "Result metadata is unavailable. Scale is unverified."));
+              else if (!StoredModel.recordedCounts(r.opt("vertices"), r.opt("faces"))) {
+                r.remove("metric");
               }
               File src = child(dir, "model.ply");
               long length = src.length(), stamp = src.lastModified();
@@ -225,6 +228,8 @@ public final class ViewerActivity extends Activity {
             boolean accessed = false;
             String msg;
             try {
+              if (!ProjectStore.hasStoredModel(dir, ProjectStore.read(dir)))
+                throw new IOException("The stored model is unavailable while publication is active or unresolved.");
               File original = "ply".equals(format) && !trimmed ? child(dir, "model.ply") : null;
               if (original != null
                   && (original.length() != modelSize || original.lastModified() != modelModified))

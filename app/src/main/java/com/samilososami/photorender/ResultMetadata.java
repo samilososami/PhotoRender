@@ -1,5 +1,6 @@
 package com.samilososami.photorender;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -12,21 +13,26 @@ final class ResultMetadata {
   static final int MAX_BYTES = 256 * 1024;
 
   static String read(File file) throws IOException {
+    return new String(bytes(file), StandardCharsets.UTF_8);
+  }
+
+  static byte[] bytes(File file) throws IOException {
     if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) || file.length() > MAX_BYTES)
       throw new IOException("Result metadata is unavailable or too large.");
-    // Recheck actual bytes as a file may grow after the length test.
-    byte[] bytes = new byte[MAX_BYTES + 1];
-    int used = 0;
-    try (FileInputStream input = new FileInputStream(file)) {
-      while (used < bytes.length) {
-        int n = input.read(bytes, used, bytes.length - used);
-        if (n < 0) break;
+    // Recheck actual bytes as a file may grow after the length test. Small normal sidecars
+    // do not allocate the full cap for every library row.
+    int initial = (int) Math.min(MAX_BYTES, Math.max(32L, file.length()));
+    try (FileInputStream input = new FileInputStream(file);
+        ByteArrayOutputStream output = new ByteArrayOutputStream(initial)) {
+      byte[] chunk = new byte[4096];
+      int n;
+      while ((n = input.read(chunk)) >= 0) {
         if (n == 0) throw new IOException("Result metadata could not be read.");
-        used += n;
+        if (n > MAX_BYTES - output.size()) throw new IOException("Result metadata is too large.");
+        output.write(chunk, 0, n);
       }
+      return output.toByteArray();
     }
-    if (used > MAX_BYTES) throw new IOException("Result metadata is too large.");
-    return new String(bytes, 0, used, StandardCharsets.UTF_8);
   }
 
   private ResultMetadata() {}
