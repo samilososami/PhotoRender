@@ -994,9 +994,18 @@ public final class ViewerActivity extends Activity {
         .append(" vertices · ")
         .append(numbers(m.faces()))
         .append(" triangles\n");
-    if (r.optInt("frames", -1) >= 0) text.append(r.optInt("frames")).append(" source frames\n");
+    int supplied = r.optInt("sourceFrames", -1);
+    int registered = r.optInt("registeredFrames", -1);
+    int used = r.optInt("frames", -1);
+    if (supplied >= 0) text.append("Selected input views: ").append(supplied).append('\n');
+    if (registered >= 0) text.append("Registered views: ").append(registered).append('\n');
+    if (used >= 0) text.append("Fused views: ").append(used).append('\n');
     String method = r.optString("method", "");
     if (!method.isEmpty()) text.append(method).append('\n');
+    if (r.optInt("refinedColorVertices", 0) > 0) {
+      text.append("Source-verified Detail colour: ").append(numbers(r.optInt("refinedColorVertices")))
+          .append(" vertices\n");
+    }
     if (!ViewerCrop.full(state.shownLimits))
       text.append(
           "\nTrimmed preview (whole triangles only; open boundaries). Original unchanged.\n");
@@ -1009,7 +1018,7 @@ public final class ViewerActivity extends Activity {
     JSONArray warnings = r.optJSONArray("warnings");
     if (warnings != null && warnings.length() > 0) {
       text.append("\n\nReconstruction notes");
-      for (int i = 0; i < Math.min(10, warnings.length()); i++)
+      for (int i = 0; i < warnings.length(); i++)
         text.append("\n• ").append(warnings.optString(i));
     }
     text.append("\n\nDrag to orbit, pinch to zoom, drag two fingers to pan. Double tap to fit.");

@@ -10,7 +10,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.ar" android:required="false"/>
     <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
-    <application android:allowBackup="false" android:dataExtractionRules="@xml/no_backup" android:icon="@drawable/photorender_icon" android:label="PhotoRender" android:supportsRtl="true" android:theme="@style/PhotoRenderTheme">
+    <application android:allowBackup="false" android:dataExtractionRules="@xml/no_backup" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:label="PhotoRender" android:supportsRtl="true" android:theme="@style/PhotoRenderTheme">
         <meta-data android:name="com.google.ar.core" android:value="optional"/>
         <activity android:name=".ViewerActivity" android:exported="false"/>
         <activity android:name=".CaptureActivity" android:exported="false" android:screenOrientation="portrait"/>

@@ -147,7 +147,7 @@ public final class Reconstruction {
       }
       View v = new View(m.jpg.getName(), w, h, px, rescale(k, m.w, m.h, w, h));
       m.view = v;
-      if (m.pose != null) {
+      if (m.pose != null && sfm == null) {
         v.ar(m.pose);
         v.target = arr(m.json.optJSONArray("target"), 3);
         JSONArray features = m.json.optJSONArray("points");
@@ -182,6 +182,7 @@ public final class Reconstruction {
     double[] k = arr(m.optJSONArray("depthIntrinsics"), 4);
     if (!camera(k, dw, dh))
       throw new IOException("A recorded depth frame is missing its alignment calibration.");
+    a.depthSource = m.optString("depthSource", "");
     File depth = local(dir, m.optString("depthFile"));
     if (depth.length() != dw * 2L * dh)
       throw new IOException("A recorded depth frame is incomplete.");
@@ -207,7 +208,7 @@ public final class Reconstruction {
         if (mm < 100 || mm > 10000) continue;
         int i = y * a.w + x;
         a.z[i] = mm * .001f;
-        a.support[i] = SENSOR;
+        a.support[i] = (byte) depthSupport(a.depthSource);
       }
     }
   }
@@ -289,7 +290,12 @@ public final class Reconstruction {
     Arrays.sort(files, Comparator.comparing(File::getName));
     boolean detail = "detail".equals(quality), object = true;
     File project = new File(d, "project.json");
-    if (project.isFile()) object = !"room".equals(json(project).optString("mode"));
+    String requestedSource = "auto";
+    if (project.isFile()) {
+      JSONObject plan = json(project);
+      object = !"room".equals(plan.optString("mode"));
+      requestedSource = plan.optString("reconstructionSource", "auto");
+    }
     ReconResources resources = new ReconResources(context);
     boolean requestedDetail = detail;
     final Tick tick =
@@ -303,7 +309,7 @@ public final class Reconstruction {
       detail = false;
       warnings.add("Balanced resolution was used to fit this phone's memory budget.");
     }
-    ArrayList<Meta> untracked = new ArrayList<>();
+    ArrayList<Meta> allPhotos = new ArrayList<>(), untracked = new ArrayList<>();
     LinkedHashMap<String, ArrayList<Meta>> groups = new LinkedHashMap<>();
     note(progress, 1, "Checking saved frames");
     for (File ff : files) {
@@ -322,35 +328,40 @@ public final class Reconstruction {
         m.k = arr(j.optJSONArray("intrinsics"), 4);
         if (!camera(m.k, m.w, m.h)) m.k = null;
         m.pose = arr(j.optJSONArray("pose"), 16);
-        if (j.has("pose") && (!rigid(m.pose) || m.k == null)) {
-          bad++;
-          continue;
+        allPhotos.add(m);
+        if (!rigid(m.pose) || m.k == null) {
+          m.pose = null;
         }
         if (m.pose == null) {
           untracked.add(m);
           continue;
         }
-        m.session = j.optString("sessionId", "legacy");
+        m.session = ReconSelection.sessionId(j.optString("sessionId", "legacy"));
         groups.computeIfAbsent(m.session, k -> new ArrayList<>()).add(m);
       } catch (Exception e) {
         bad++;
       }
     }
     if (bad > 0) warnings.add(bad + " incomplete or invalid frame(s) were skipped.");
-    List<Meta> chosen = Collections.emptyList();
-    for (List<Meta> group : groups.values()) if (group.size() > chosen.size()) chosen = group;
-    boolean tracked = chosen.size() >= 2;
-    if (tracked) {
-      if (chosen.size() < files.length - bad)
-        warnings.add(
-            "Only frames with one common tracking origin were fused; other sessions or untracked"
-                + " photos were not mixed.");
-    } else {
-      chosen = untracked;
-      if (chosen.size() < 3)
-        throw new IOException(
-            "Need two tracked frames from one session, or at least three overlapping photos.");
-    }
+    LinkedHashMap<String, Integer> groupCounts = new LinkedHashMap<>();
+    for (Map.Entry<String, ArrayList<Meta>> e : groups.entrySet())
+      groupCounts.put(e.getKey(), e.getValue().size());
+    String resolvedSource =
+        ReconSelection.resolve(requestedSource, allPhotos.size(), untracked.size(), groupCounts);
+    boolean tracked = resolvedSource.startsWith("tracked:");
+    List<Meta> chosen = tracked ? groups.get(resolvedSource.substring(8)) : allPhotos;
+    // Explicit RGB-only choice discards even valid saved poses before opening any frame.
+    // readView independently guards all AR-only inputs against use with SfM.
+    for (Meta m : chosen) m.pose = ReconSelection.poseForSource(resolvedSource, m.pose);
+    int skippedSource = allPhotos.size() - chosen.size();
+    if (skippedSource > 0)
+      warnings.add(
+          skippedSource
+              + " valid RGB frames belonged to a different source and were not selected.");
+    if (!tracked && !groups.isEmpty())
+      warnings.add(
+          "Photo-only source uses all RGB frames; saved tracking poses and depth maps are"
+              + " intentionally ignored.");
     int selected = detail ? (tracked ? 64 : 48) : (tracked ? 48 : 36);
     if (resources.small()) selected = Math.min(selected, 28);
     ArrayList<Meta> key = new ArrayList<>();
@@ -382,7 +393,8 @@ public final class Reconstruction {
                 : "Finding image features " + (count + 1) + " / " + key.size());
         try {
           View v = readView(m, frames, detail, sfm);
-          if (!tracked && m.k == null) approx = true;
+          if (!tracked && (m.k == null || m.json.optBoolean("intrinsicsApproximate", false)))
+            approx = true;
           views.add(v);
         } catch (InterruptedIOException interrupted) {
           throw interrupted;
@@ -412,8 +424,8 @@ public final class Reconstruction {
                   + " prevent reliable registration. This is not a full orbit.");
         if (approx)
           warnings.add(
-              "No lens calibration for some photos. Focal length was approximated; shape and"
-                  + " proportions may be distorted.");
+              "Some photo lens parameters were estimated from metadata or image dimensions; shape"
+                  + " and proportions may be distorted.");
       }
     } finally {
       if (sfm != null) sfm.close();
@@ -597,16 +609,30 @@ public final class Reconstruction {
         tick.run();
       }
     }
+    int rawSamples = 0, legacySamples = 0;
+    for (View v : views)
+      for (byte b : v.support)
+        if (b == SENSOR) {
+          if ("arcore-raw".equals(v.depthSource)) rawSamples++;
+          else legacySamples++;
+        }
     String method =
         tracked
-            ? (obs[SENSOR] > 0 ? "Tracked RGB-D" : "Tracked multi-view stereo")
+            ? (obs[SENSOR] > 0
+                ? "Tracked RGB-D"
+                : obs[SMOOTHED] > 0 ? "Tracked estimated RGB-D" : "Tracked multi-view stereo")
             : "Photo-only structure from motion + stereo";
-    if (tracked && obs[SENSOR] > 0 && obs[STEREO] > 0) method += " + stereo";
+    if (tracked && obs[SENSOR] > 0 && obs[SMOOTHED] > 0) method += " + smoothed depth";
+    if (tracked && (obs[SENSOR] > 0 || obs[SMOOTHED] > 0) && obs[STEREO] > 0) method += " + stereo";
+    if (obs[SMOOTHED] > 0)
+      warnings.add(
+          "ARCore automatic depth is smoothed and estimated; it contributes less fusion weight and"
+              + " cannot validate neural depth or fine colour independently.");
     if (vol.neuralVoxels > 0)
       method += " + calibrated " + ("dav2".equals(modelKey) ? "Depth Anything V2" : "MiDaS");
     method += " / TSDF";
     warnings.add("Only observed surfaces are reconstructed; holes and open boundaries can remain.");
-    if (!tracked || obs[NEURAL] > 0)
+    if (!tracked || obs[NEURAL] > 0 || obs[SMOOTHED] > 0)
       warnings.add("Estimated depth is approximate; not for precision measurement.");
     JSONObject result =
         new JSONObject()
@@ -621,12 +647,20 @@ public final class Reconstruction {
             .put("metric", tracked)
             .put("frames", usable.size())
             .put("sourceFrames", files.length)
+            .put("reconstructionSource", resolvedSource)
+            .put("selectedFrames", chosen.size())
+            .put("testedFrames", key.size())
+            .put("skippedSourceFrames", skippedSource)
+            .put("skippedFrames", files.length - usable.size())
             .put("registeredFrames", views.size())
             .put("quality", detail ? "detail" : "balanced")
             .put("requestedQuality", requestedDetail ? "detail" : "balanced")
             .put("voxelSize", vol.vx)
             .put("volumeDimensions", new JSONArray().put(vol.nx).put(vol.ny).put(vol.nz))
             .put("measuredDepthSamples", obs[SENSOR])
+            .put("rawDepthSamples", rawSamples)
+            .put("legacyOrPhysicalDepthSamples", legacySamples)
+            .put("smoothedDepthSamples", obs[SMOOTHED])
             .put("verifiedStereoSamples", obs[STEREO])
             .put("verifiedNeuralSamples", obs[NEURAL])
             .put("multiViewAgreements", obs[0])

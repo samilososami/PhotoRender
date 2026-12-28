@@ -19,7 +19,7 @@ suffix=arm64
 [[ "$ABIS" == arm64-v8a,x86_64 ]] && suffix=universal
 out="qa/release/PhotoRender-v$VERSION-$suffix.apk"
 "$BT/zipalign" -P 16 -f 4 "$unsigned" "$aligned"
-"$BT/apksigner" sign --ks "$KEY_DIR/photorender.p12" --ks-type PKCS12 --ks-key-alias photorender --ks-pass "file:$KEY_DIR/store.pass" --key-pass "file:$KEY_DIR/store.pass" --out "$out" "$aligned"
+"$BT/apksigner" sign --ks "$KEY_DIR/photorender.p12" --ks-type PKCS12 --ks-key-alias photorender --ks-pass "file:$KEY_DIR/store.pass" --v4-signing-enabled false --out "$out" "$aligned"
 "$BT/apksigner" verify --verbose --print-certs "$out"
 "$BT/zipalign" -c -P 16 -v 4 "$out" >/dev/null
 sha256sum "$out"

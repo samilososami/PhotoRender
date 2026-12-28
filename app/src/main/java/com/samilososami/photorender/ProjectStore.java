@@ -117,8 +117,9 @@ final class ProjectStore {
         s.equals("queued")
             && !d.equals(ReconstructionService.current)
             && System.currentTimeMillis() - j.optLong("queuedAt", 0) > 30_000L;
+    boolean abandonedRender = s.equals("rendering") && !d.equals(ReconstructionService.current);
     if ((s.equals("rendering") || s.equals("queued"))
-        && (!PROCESS.equals(j.optString("process")) || abandonedQueue)) {
+        && (!PROCESS.equals(j.optString("process")) || abandonedQueue || abandonedRender)) {
       patch(
           d,
           "status",
@@ -160,6 +161,27 @@ final class ProjectStore {
         "draft",
         "stage",
         "Frame selection updated. Original photos are kept.");
+  }
+
+  static FrameSources inventory(File[] files) {
+    FrameSources report = new FrameSources();
+    for (File meta : files)
+      try {
+        JSONObject j = Reconstruction.json(meta);
+        int width = j.getInt("width"), height = j.getInt("height");
+        if (width < 32 || height < 32) {
+          report.unreadable++;
+          continue;
+        }
+        if (Reconstruction.rigid(Reconstruction.arr(j.optJSONArray("pose"), 16))
+            && Reconstruction.camera(
+                Reconstruction.arr(j.optJSONArray("intrinsics"), 4), width, height))
+          report.tracked(j.optString("sessionId", "legacy"));
+        else report.photo();
+      } catch (Exception e) {
+        report.unreadable++;
+      }
+    return report;
   }
 
   static boolean hasModel(File d) {

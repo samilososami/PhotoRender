@@ -51,24 +51,10 @@ final class CaptureFlow {
         State s=new State();s.ar=ar;s.object=object;s.tracked=pose!=null;s.depth=depth;
         s.map=path.map(pose);s.ax=ax;s.ay=ay;s.ready=!signal.unusable()&&!duplicate;
         s.status=ar?(depth?"TRACKING / DEPTH":"TRACKING / RGB"):"PHOTO GUIDE";
-        if(signal.unusable()){s.title="The camera needs more detail";s.detail="Uncover the lens or aim at a well-lit, textured surface.";}
-        else if(signal.soft()){s.title="Find a sharper edge";s.detail="Pause for focus. Blank, shiny or moving surfaces scan poorly.";}
-        else if(prev==null){
-            s.title=object?"Center your subject":"Start at a room corner";
-            s.detail=object?"Frame the whole object. Take the first view from the side.":"Face a textured wall. Keep the floor and a corner in view.";
-        }else if(targetOff){
-            s.title="Bring the aim point back";s.detail="Keep the same object framed as you move around it.";
-        }else if(ar&&object&&range<.42f){
-            s.title="Step back a little";s.detail="AR depth often works better from about 0.5 m. Keep the whole subject framed.";
-        }else if(ar){
-            if(duplicate||!newLocation){s.title=object?"Step sideways":"Move along the wall";
-                s.detail=object?"Walk around the object, rather than turning it.":"Step to a new position; include part of the last wall.";}
-            else if(object&&Integer.bitCount(s.map.mask)>=13){
-                s.title="Add a higher pass";s.detail="Tilt down slightly to capture the top and any missing sides.";
-            }else{s.title=automatic?"Next viewpoint ready":"Take the next view";s.detail="Keep about two thirds of the previous view in frame.";}
-        }else if(duplicate){s.title="Move to a new viewpoint";s.detail="Standing still adds another copy, not another angle.";}
-        else if(shared>=3){s.title="Shared detail found";s.detail="Hold steady, then take the next view.";}
-        else{s.title="Keep the last view in sight";s.detail=object?"Take a small step around the object. Aim for two-thirds overlap.":"Move along the wall and keep a corner from the last view visible.";}
+        boolean severe=CaptureGuidance.severe(signal.edge,prev==null||prev.signal==null?Double.NaN:prev.signal.edge);
+        CaptureGuidance.Cue cue=CaptureGuidance.choose(object,ar,prev==null,duplicate,newLocation,targetOff,range,
+            Integer.bitCount(s.map.mask),shared,automatic,signal.unusable(),signal.soft(),severe);
+        s.title=cue.title;s.detail=cue.detail;
         if(ar) {
             if(object&&s.map.hasTarget)s.metric=String.format(Locale.US,"%d / 16 sides · %.1f m to aim",Integer.bitCount(s.map.mask),range);
             else if(!object)s.metric=String.format(Locale.US,"%.1f m path · %d floor cells",s.map.meters,s.map.cells);
@@ -77,7 +63,7 @@ final class CaptureFlow {
         sink.live(s);
         if(writing.get())return;
         long manual=requestAt.get();
-        boolean trigger=manual!=0 || (ar&&automatic&&now-lastTime>1050&&now-lastAttempt>450&&newLocation&&!signal.soft()&&!targetOff);
+        boolean trigger=manual!=0 || (ar&&automatic&&now-lastTime>1050&&now-lastAttempt>450&&newLocation&&!severe&&!targetOff);
         if(!trigger)return;
         if(manual!=0 && !requestAt.compareAndSet(manual,0))return;
         if(signal.unusable()||duplicate){if(manual!=0)sink.warning(signal.unusable()?"Too dark or too little detail. Try another view.":"Step sideways before taking the next view.");return;}

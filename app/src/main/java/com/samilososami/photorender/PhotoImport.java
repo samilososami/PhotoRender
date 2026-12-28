@@ -2,6 +2,7 @@ package com.samilososami.photorender;
 
 import android.content.Context;
 import android.graphics.*;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.*;
 import java.io.*;
@@ -17,6 +18,17 @@ final class PhotoImport {
   static volatile File current;
   static volatile String progress = "";
   static volatile boolean stop;
+
+  private static double focal35Mm(Context app, Uri selected) {
+    // Only the explicit 35mm-equivalent tag is useful without a known sensor size.
+    try (InputStream source = app.getContentResolver().openInputStream(selected)) {
+      if (source == null) return Double.NaN;
+      ExifInterface exif = new ExifInterface(source);
+      return exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, Double.NaN);
+    } catch (Exception e) {
+      return Double.NaN;
+    }
+  }
 
   static synchronized boolean start(Context app, File d, ArrayList<Uri> uris) {
     if (current != null) return false;
@@ -107,6 +119,19 @@ final class PhotoImport {
                             .put("height", bmp.getHeight())
                             .put("source", "import")
                             .put("importHash", hash);
+                    // ImageDecoder has already normalized orientation and dimensions. Diagonal
+                    // scale
+                    // is invariant to quarter-turn rotation and uses the committed working-copy
+                    // size.
+                    double[] k =
+                        FocalEstimate.from35mm(focal35Mm(app, u), bmp.getWidth(), bmp.getHeight());
+                    if (k != null) {
+                      org.json.JSONArray values = new org.json.JSONArray();
+                      for (double n : k) values.put(n);
+                      j.put("intrinsics", values)
+                          .put("intrinsicsApproximate", true)
+                          .put("intrinsicsSource", "exif-35mm-equivalent");
+                    }
                     try (FileOutputStream s = new FileOutputStream(metaTemp)) {
                       s.write(j.toString().getBytes(StandardCharsets.UTF_8));
                       s.getFD().sync();

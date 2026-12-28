@@ -1,0 +1,19 @@
+{
+  "specimen": "photos",
+  "input": "original synthetic RGB-only photographs, no supplied poses or depth, not a physical phone scan",
+  "platform": "PhotoRender Android emulator run",
+  "frames": 28,
+  "vertices": 49162,
+  "faces": 97544,
+  "method": "Photo-only structure from motion + stereo + calibrated MiDaS / TSDF",
+  "sourceAsciiSha256": "4c564cff048464368694088ff2b3c574991849029ab5f463a66d58f986c9f8a9",
+  "downloadBinarySha256": "aed8f7107308ab25bb4f9194a6e5921e7cea3a9ff1ba8c1543b95b2358cb764f",
+  "evaluationPassed": true,
+  "note": "The binary PLY preserves original float32 coordinates, vertex RGB and triangular topology. No reference or QA alignment was applied. The web viewport only centers and scales the model for display.",
+  "sourceFrames": 36,
+  "registeredFrames": 28,
+  "measuredDepthSamples": 0,
+  "metric": false,
+  "unit": "relative arbitrary units",
+  "evaluationScope": "Independent synthetic QA uses a camera-only similarity fit solely to compare against the reference; this is not metric scan accuracy."
+}

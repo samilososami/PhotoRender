@@ -15,7 +15,7 @@ final class ReconPrior {
    * depth or large blank regions intentionally remain unknown.
    */
   static float[] guide(View v) {
-    int direct = v.valid(STEREO),
+    int direct = v.valid(STEREO) - v.valid(SMOOTHED),
         rad = Math.max(3, Math.min(8, v.w / (direct > v.n / 8 ? 43 : 32)));
     float[] guide = new float[v.n];
     int eligible = 0;
@@ -32,7 +32,7 @@ final class ReconPrior {
             if (dist == 0 || dist > rad * rad) continue;
             int j = i + dy * v.w + dx;
             float z =
-                v.support[j] >= STEREO ? v.z[j] : v.featureDepth == null ? 0 : v.featureDepth[j];
+                independent(v.support[j]) ? v.z[j] : v.featureDepth == null ? 0 : v.featureDepth[j];
             if (z <= 0) continue;
             int ax = Math.abs(dx), ay = Math.abs(dy), sector;
             if (ax * 2 < ay) sector = dy < 0 ? 6 : 2;
@@ -72,10 +72,10 @@ final class ReconPrior {
     int[] bins = new int[16];
     int total = 0;
     for (int i = 0; i < v.n; i++)
-      if (v.support[i] >= STEREO || v.featureDepth != null && v.featureDepth[i] > 0) total++;
+      if (independent(v.support[i]) || v.featureDepth != null && v.featureDepth[i] > 0) total++;
     int stride = Math.max(1, (total + max - 1) / max), seen = 0;
     for (int i = 0; i < v.n && size < max; i++) {
-      float z = v.support[i] >= STEREO ? v.z[i] : v.featureDepth == null ? 0 : v.featureDepth[i];
+      float z = independent(v.support[i]) ? v.z[i] : v.featureDepth == null ? 0 : v.featureDepth[i];
       if (z <= 0) continue;
       if (seen++ % stride != 0 || !Float.isFinite(pred[i])) continue;
       x[size] = pred[i];

@@ -34,6 +34,10 @@ public class MainActivity extends Activity {
   static final int HOME = 0, NEW = 1, PROJECT = 2, GUIDE = 3, FRAMES = 4;
   private int page = HOME, guideReturn = HOME, frameIndex = 0;
   private boolean exampleOpening = false;
+  private String pendingSource, pendingRenderDir;
+  private String pendingInventoryKey = "", inventoryKey = "";
+  private FrameSources inventory;
+  private static final ExecutorService INVENTORY = Executors.newSingleThreadExecutor();
   private File scan;
   private String formName = "", formMode = "object", formQuality = "balanced";
   private boolean watching = false, resumed = false, prompting = false;
@@ -87,6 +91,8 @@ public class MainActivity extends Activity {
       formMode = b.getString("formMode", "object");
       formQuality = b.getString("formQuality", "balanced");
       prompting = b.getBoolean("prompting");
+      pendingSource = b.getString("pendingSource");
+      pendingRenderDir = b.getString("pendingRenderDir");
       String path = b.getString(DIR);
       if (path != null)
         try {
@@ -121,7 +127,8 @@ public class MainActivity extends Activity {
     resumed = true;
     if (!watching) {
       IntentFilter f = new IntentFilter(ProjectStore.CHANGE);
-      androidx.core.content.ContextCompat.registerReceiver(this, receiver, f, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
+      androidx.core.content.ContextCompat.registerReceiver(
+          this, receiver, f, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
       watching = true;
     }
     draw(false);
@@ -147,6 +154,8 @@ public class MainActivity extends Activity {
     b.putString("formMode", formMode);
     b.putString("formQuality", formQuality);
     b.putBoolean("prompting", prompting);
+    b.putString("pendingSource", pendingSource);
+    b.putString("pendingRenderDir", pendingRenderDir);
     if (scan != null) b.putString(DIR, scan.getPath());
   }
 
@@ -463,20 +472,6 @@ public class MainActivity extends Activity {
 
   private void home() throws Exception {
     libraryStatus.clear();
-    header(null, null);
-    space(body, 17);
-    section("FIELD SYSTEM   /   01", "ON DEVICE");
-    space(body, 9);
-    title("Scan library");
-    space(body, 8);
-    desc(body, "Turn overlapping photos into a 3D model.");
-    space(body, 17);
-    OrbitPlate art = new OrbitPlate(this);
-    body.addView(art, lp(-1, getResources().getConfiguration().orientation == 2 ? 155 : 178));
-    space(body, 13);
-    body.addView(call("+   New scan", true, this::startForm), lp(-1, -2));
-    if (ExampleScan.available(this)) exampleLink();
-    space(body, 27);
     List<File> dirs = ProjectStore.list(this);
     ArrayList<Record> rows = new ArrayList<>();
     int broken = 0;
@@ -489,6 +484,22 @@ public class MainActivity extends Activity {
       }
     }
     rows.sort((a, b) -> Long.compare(b.j.optLong("created"), a.j.optLong("created")));
+    header(null, null);
+    space(body, 17);
+    section("FIELD SYSTEM   /   01", "ON DEVICE");
+    space(body, 9);
+    title("Scan library");
+    space(body, 8);
+    desc(body, "Turn overlapping photos into a 3D model.");
+    space(body, 17);
+    if (rows.isEmpty()) {
+      OrbitPlate art = new OrbitPlate(this);
+      body.addView(art, lp(-1, getResources().getConfiguration().orientation == 2 ? 155 : 178));
+      space(body, 13);
+    }
+    body.addView(call("+   New scan", true, this::startForm), lp(-1, -2));
+    if (ExampleScan.available(this)) exampleLink();
+    space(body, 27);
     section("PROJECTS", String.format(Locale.ROOT, "%02d LOCAL", rows.size()));
     space(body, 12);
     line(body);
@@ -1043,7 +1054,6 @@ public class MainActivity extends Activity {
         status = j.optString("status", "draft");
     boolean busy = isBusy(j),
         importing = scan.equals(PhotoImport.current),
-        working = status.equals("rendering") || status.equals("queued"),
         model = ProjectStore.hasModel(scan);
     header("Library", () -> go(HOME));
     space(body, 15);
@@ -1106,6 +1116,12 @@ public class MainActivity extends Activity {
       body.addView(frame, lp(-1, -2));
     }
     space(body, 15);
+    if (!busy && selected.length > 0) {
+      FrameSources sources = inventoryFor(selected);
+      if (sources == null) desc(body, "Checking source frame records…");
+      else sourceSummary(sources);
+      space(body, 12);
+    }
     if (busy) {
       statusPanel(
           importing ? "IMPORTING PHOTOS" : "RECONSTRUCTING",
@@ -1113,13 +1129,16 @@ public class MainActivity extends Activity {
           j.optInt("percent"),
           importing,
           false);
-      space(body, 10);
-      body.addView(
-          call(
-              importing ? "Stop import" : "Cancel reconstruction",
-              false,
-              () -> cancelJob(importing)),
-          lp(-1, -2));
+      liveCanCancel = importing || "active".equals(j.optString("jobPhase", "active"));
+      if (liveCanCancel) {
+        space(body, 10);
+        body.addView(
+            call(
+                importing ? "Stop import" : "Cancel reconstruction",
+                false,
+                () -> cancelJob(importing)),
+            lp(-1, -2));
+      }
       space(body, 10);
       desc(
           body,
@@ -1141,6 +1160,7 @@ public class MainActivity extends Activity {
         desc(body, stage);
         space(body, 12);
       }
+      JSONArray modelNotes = null;
       if (model) {
         try {
           JSONObject r =
@@ -1148,7 +1168,7 @@ public class MainActivity extends Activity {
                   new String(
                       Files.readAllBytes(new File(scan, "result.json").toPath()),
                       StandardCharsets.UTF_8));
-          String unit = r.optBoolean("metric") ? "Metric scale" : "Relative scale";
+          String unit = r.optBoolean("metric") ? "Metric estimate" : "Relative scale";
           String count =
               java.text.NumberFormat.getIntegerInstance(Locale.ENGLISH).format(r.optInt("vertices"))
                   + " points";
@@ -1161,11 +1181,12 @@ public class MainActivity extends Activity {
           space(body, 6);
           String method = r.optString("method", "");
           if (!method.isEmpty()) desc(body, method);
-          JSONArray notes = r.optJSONArray("warnings");
-          if (notes != null && notes.length() > 0) {
-            space(body, 5);
-            desc(body, notes.optString(0));
+          String usage = resultUsage(r);
+          if (!usage.isEmpty()) {
+            space(body, 6);
+            desc(body, usage);
           }
+          modelNotes = r.optJSONArray("warnings");
         } catch (Exception ignored) {
         }
         space(body, 12);
@@ -1177,8 +1198,9 @@ public class MainActivity extends Activity {
             lp(-1, -2));
         space(body, 10);
       }
-      int minimum = minimumFrames(selected);
-      if (selected.length >= minimum) {
+      if (modelNotes != null && modelNotes.length() > 0) showModelNotes(modelNotes);
+      FrameSources sources = selected.length > 0 ? inventoryFor(selected) : new FrameSources();
+      if (sources != null && sources.possible()) {
         body.addView(
             call(
                 (model ? "Reconstruct again" : "Reconstruct") + "   →",
@@ -1186,14 +1208,11 @@ public class MainActivity extends Activity {
                 this::prepareRender),
             lp(-1, -2));
         space(body, 8);
-      } else if (frames.length > 0) {
+      } else if (frames.length > 0 && sources != null) {
         desc(
             body,
-            (selected.length < frames.length ? "Include or add at least " : "Add at least ")
-                + (minimum - selected.length)
-                + " more overlapping "
-                + (minimum - selected.length == 1 ? "view" : "views")
-                + " before reconstructing.");
+            "Include or add enough overlapping views: at least two from one tracked pass, or three"
+                + " photographs.");
         space(body, 12);
       }
       if (frames.length == 0) {
@@ -1224,23 +1243,112 @@ public class MainActivity extends Activity {
     body.addView(plain("Read the capture field guide", this::openGuide), lp(-1, -2));
   }
 
-  private int minimumFrames(File[] files) {
-    if (files.length >= 3) return 3; // No need to parse all tracking metadata on the UI thread.
-    int actual = 0;
-    for (int n = 0; n < files.length; n++)
-      try {
-        JSONObject j =
-            new JSONObject(
-                new String(Files.readAllBytes(files[n].toPath()), StandardCharsets.UTF_8));
-        if (j.has("pose") && j.has("depthFile") && ++actual == Math.min(2, files.length)) return 2;
-      } catch (Exception ignored) {
+  private FrameSources inventoryFor(File[] files) {
+    if (files.length == 0) return new FrameSources();
+    StringBuilder key = new StringBuilder(scan.getPath());
+    for (File f : files)
+      key.append('/')
+          .append(f.getName())
+          .append(':')
+          .append(f.length())
+          .append(':')
+          .append(f.lastModified());
+    String k = key.toString();
+    if (k.equals(inventoryKey)) return inventory;
+    if (!k.equals(pendingInventoryKey)) {
+      pendingInventoryKey = k;
+      File d = scan;
+      INVENTORY.execute(
+          () -> {
+            FrameSources result = ProjectStore.inventory(files);
+            runOnUiThread(
+                () -> {
+                  if (!k.equals(pendingInventoryKey) || isDestroyed() || isFinishing()) return;
+                  inventoryKey = k;
+                  inventory = result;
+                  pendingInventoryKey = "";
+                  if (resumed && page == PROJECT && d.equals(scan)) draw(true);
+                });
+          });
+    }
+    return null;
+  }
+
+  private void sourceSummary(FrameSources sources) {
+    if (sources.trackedCount() > 0) {
+      String pass =
+          sources.passes.size() == 1 ? "tracked pass" : sources.passes.size() + " tracked passes";
+      desc(
+          body,
+          sources.trackedCount()
+              + " tracked views · "
+              + pass
+              + " · "
+              + sources.untracked
+              + " photo-only views");
+    } else if (sources.total > 0) desc(body, sources.total + " photo-only views · relative scale");
+    if (sources.unreadable > 0)
+      desc(
+          body,
+          sources.unreadable
+              + " unreadable frame record"
+              + (sources.unreadable == 1 ? "" : "s")
+              + "; ignored.");
+    if (sources.mixed()) {
+      space(body, 6);
+      desc(
+          body,
+          "Choose a tracked capture pass or try all selected photos. Tracking origins are not"
+              + " combined.");
+    }
+  }
+
+  private String resultUsage(JSONObject r) {
+    ArrayList<String> counts = new ArrayList<>();
+    String[] keys = {
+      "sourceFrames", "selectedFrames", "testedFrames", "registeredFrames", "frames"
+    };
+    String[] labels = {"supplied", "selected for this pass", "tested", "registered", "fused"};
+    for (int i = 0; i < keys.length; i++)
+      if (r.has(keys[i])) counts.add(r.optInt(keys[i]) + " " + labels[i]);
+    return counts.isEmpty() ? "" : "Views: " + String.join("  ·  ", counts);
+  }
+
+  private void showModelNotes(JSONArray notes) {
+    ArrayList<String> all = new ArrayList<>();
+    for (int i = 0; i < notes.length(); i++) {
+      String warning = notes.optString(i, "");
+      if (!warning.trim().isEmpty()) all.add(warning);
+    }
+    if (all.isEmpty()) return;
+    space(body, 4);
+    body.addView(label("MODEL NOTES  /  " + all.size()));
+    space(body, 7);
+    if (all.size() <= 3) {
+      for (String note : all) {
+        desc(body, "•  " + note);
+        space(body, 5);
       }
-    return 3;
+    } else {
+      desc(body, "This reconstruction has " + all.size() + " notes about limits or skipped views.");
+      body.addView(
+          plain(
+              "Review all " + all.size() + " model notes  ›",
+              () ->
+                  new AlertDialog.Builder(this)
+                      .setTitle("Reconstruction notes")
+                      .setMessage("•  " + String.join("\n\n•  ", all))
+                      .setPositiveButton("Close", null)
+                      .show()),
+          lp(-1, -2));
+    }
+    space(body, 8);
   }
 
   private TextView liveStage;
   private ProgressBar liveBar;
   private String liveKind = "";
+  private boolean liveCanCancel;
 
   private void statusPanel(
       String title, String stage, int percent, boolean importing, boolean error) {
@@ -1280,6 +1388,8 @@ public class MainActivity extends Activity {
         return true;
       }
       if (liveKind.equals("render") && (s.equals("rendering") || s.equals("queued"))) {
+        boolean canCancel = "active".equals(j.optString("jobPhase", "active"));
+        if (canCancel != liveCanCancel) return false;
         int p = j.optInt("percent");
         liveStage.setText(j.optString("stage", "Preparing") + "  ·  " + p + "%");
         liveBar.setIndeterminate(p == 0);
@@ -1318,24 +1428,104 @@ public class MainActivity extends Activity {
   private void prepareRender() {
     if (scan == null) return;
     try {
-      if (isBusy(ProjectStore.read(scan))) return;
+      JSONObject j = ProjectStore.read(scan);
+      if (isBusy(j)) return;
       if (ReconstructionService.current != null) {
         alert("One reconstruction at a time", "Finish or cancel the current reconstruction first.");
         return;
       }
-      if (Build.VERSION.SDK_INT >= 33
-          && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-              != PackageManager.PERMISSION_GRANTED
-          && !getPreferences(0).getBoolean("asked_notifications", false)) {
-        prompting = true;
-        getPreferences(0).edit().putBoolean("asked_notifications", true).apply();
-        requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFY);
+      FrameSources sources =
+          inventoryFor(
+              SelectedFrames.active(ProjectStore.frames(scan), ProjectStore.exclusions(j)));
+      if (sources == null) {
+        alert("Checking source views", "Wait a moment while the frame records are checked.");
         return;
       }
-      startJob();
+      if (!sources.possible()) {
+        alert("More views needed", "Include more overlapping frames before reconstruction.");
+        return;
+      }
+      if (sources.mixed()) chooseSource(sources);
+      else if (sources.allowed(FrameSources.AUTO)) confirmSource(FrameSources.AUTO);
+      else alert("More views needed", "Include overlapping photographs.");
     } catch (Exception e) {
       alert("Couldn’t start reconstruction", ProjectStore.message(e));
     }
+  }
+
+  private void chooseSource(FrameSources sources) {
+    File project = scan;
+    List<FrameSources.Choice> choices = sources.choices();
+    ScrollView list = new ScrollView(this);
+    LinearLayout content = col();
+    pad(content, 22, 10, 22, 18);
+    list.addView(content);
+    desc(
+        content,
+        "These views come from different sources or tracking passes. Choose how to reconstruct"
+            + " them; saved poses from different passes are never combined.");
+    space(content, 12);
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("Reconstruction source")
+            .setView(list)
+            .setNegativeButton("Cancel", null)
+            .create();
+    for (FrameSources.Choice choice : choices) {
+      boolean photo = FrameSources.PHOTOS.equals(choice.source);
+      String title = photo ? "Try all selected photos" : "Use tracked pass " + choice.passNumber;
+      LinearLayout option = col();
+      pad(option, 13, 14, 13, 14);
+      action(
+          option,
+          SURFACE,
+          LINE,
+          4,
+          () -> {
+            dialog.dismiss();
+            if (project.equals(scan)) confirmSource(choice.source);
+          });
+      option.setContentDescription(
+          title
+              + ", "
+              + choice.count
+              + " views, "
+              + (photo ? "relative scale, experimental" : "estimated metric scale"));
+      option.addView(text(title, 18, WHITE, heavy));
+      space(option, 5);
+      desc(
+          option,
+          choice.count
+              + " views · "
+              + (photo ? "relative scale · experimental" : "estimated metric scale"));
+      space(option, 5);
+      desc(
+          option,
+          photo
+              ? "Match images as photographs and ignore recorded poses and depth. May fail when"
+                  + " overlap or texture is weak."
+              : "Use only this session’s poses and depth where available; "
+                  + (sources.total - choice.count)
+                  + " other selected views stay saved and are not used in this pass.");
+      content.addView(option, lp(-1, -2));
+      space(content, 8);
+    }
+    dialog.show();
+  }
+
+  private void confirmSource(String source) {
+    pendingSource = source;
+    pendingRenderDir = scan.getPath();
+    if (Build.VERSION.SDK_INT >= 33
+        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        && !getPreferences(0).getBoolean("asked_notifications", false)) {
+      prompting = true;
+      getPreferences(0).edit().putBoolean("asked_notifications", true).apply();
+      requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFY);
+      return;
+    }
+    startJob();
   }
 
   @Override
@@ -1348,29 +1538,45 @@ public class MainActivity extends Activity {
   }
 
   private void startJob() {
-    if (scan == null) return;
+    String source = pendingSource, path = pendingRenderDir;
+    pendingSource = null;
+    pendingRenderDir = null;
+    if (scan == null || source == null || !scan.getPath().equals(path)) return;
     try {
       JSONObject j = ProjectStore.read(scan);
       if (isBusy(j)) return;
-      File[] active = SelectedFrames.active(ProjectStore.frames(scan), ProjectStore.exclusions(j));
-      if (active.length < minimumFrames(active)) {
-        alert("More views needed", "Include more overlapping frames before reconstruction.");
+      if (ReconstructionService.current != null) {
+        alert("One reconstruction at a time", "Finish or cancel the current reconstruction first.");
         return;
       }
-
-      for (File d : ProjectStore.list(this)) {
-        JSONObject other = recover(d);
-        String s = other.optString("status");
-        if (s.equals("queued") || s.equals("rendering")) {
-          alert(
-              "One reconstruction at a time", "Finish or cancel the current reconstruction first.");
-          return;
-        }
+      File[] active = SelectedFrames.active(ProjectStore.frames(scan), ProjectStore.exclusions(j));
+      // Permission UI can recreate the Activity. Re-read the specific project before queuing.
+      FrameSources sources = inventoryFor(active);
+      if (sources == null) sources = ProjectStore.inventory(active);
+      if (!sources.allowed(source)) {
+        alert("Source selection changed", "Choose the reconstruction source again.");
+        draw(true);
+        return;
+      }
+      if (JobAdmission.hasActive(
+          ProjectStore.list(this),
+          d -> recover(d).optString("status"),
+          (d, broken) ->
+              android.util.Log.w(
+                  "PhotoRender", "Ignoring unreadable unrelated project record", broken))) {
+        alert("One reconstruction at a time", "Finish or cancel the current reconstruction first.");
+        return;
       }
       ProjectStore.patch(
           scan,
           "status",
           "queued",
+          "reconstructionSource",
+          source,
+          "jobToken",
+          UUID.randomUUID().toString(),
+          "jobPhase",
+          "active",
           "queuedAt",
           System.currentTimeMillis(),
           "process",
@@ -1403,6 +1609,14 @@ public class MainActivity extends Activity {
   }
 
   private void cancelJob(boolean imp) {
+    final File target = scan;
+    final String token;
+    try {
+      token = ProjectStore.read(target).optString("jobToken", "");
+    } catch (Exception e) {
+      alert("Couldn’t stop reconstruction", ProjectStore.message(e));
+      return;
+    }
     new AlertDialog.Builder(this)
         .setTitle(imp ? "Stop importing photos?" : "Cancel reconstruction?")
         .setMessage(
@@ -1413,13 +1627,15 @@ public class MainActivity extends Activity {
         .setPositiveButton(
             imp ? "Stop import" : "Cancel reconstruction",
             (d, k) -> {
-              if (imp) PhotoImport.stop = true;
-              else
+              if (imp) {
+                if (target.equals(PhotoImport.current)) PhotoImport.stop = true;
+              } else
                 try {
                   startService(
                       new Intent(this, ReconstructionService.class)
                           .setAction(ReconstructionService.CANCEL)
-                          .putExtra(DIR, scan.getPath()));
+                          .putExtra(DIR, target.getPath())
+                          .putExtra("jobToken", token));
                 } catch (Exception e) {
                   alert("Couldn’t stop reconstruction", ProjectStore.message(e));
                 }
@@ -1573,17 +1789,25 @@ public class MainActivity extends Activity {
     space(body, 9);
     desc(body, "Free and local. No account, ads, analytics or app network access.");
     space(body, 9);
-    desc(body, "Powered by ARCore (optional), OpenCV, LiteRT and Intel ISL MiDaS Mobile (MIT)."
-        + " Source code and synthetic example content are MIT licensed.");
+    desc(
+        body,
+        "Powered by ARCore (optional), OpenCV, LiteRT and Intel ISL MiDaS Mobile (MIT)."
+            + " Source code and synthetic example content are MIT licensed.");
     space(body, 13);
-    body.addView(plain("Open documentation and source ↗", () -> {
-      try {
-        startActivity(new Intent(Intent.ACTION_VIEW,
-            android.net.Uri.parse("https://github.com/samilososami/PhotoRender")));
-      } catch (Exception e) {
-        alert("No browser available", "github.com/samilososami/PhotoRender");
-      }
-    }), lp(-1, -2));
+    body.addView(
+        plain(
+            "Open documentation and source ↗",
+            () -> {
+              try {
+                startActivity(
+                    new Intent(
+                        Intent.ACTION_VIEW,
+                        android.net.Uri.parse("https://github.com/samilososami/PhotoRender")));
+              } catch (Exception e) {
+                alert("No browser available", "github.com/samilososami/PhotoRender");
+              }
+            }),
+        lp(-1, -2));
     space(body, 15);
     body.addView(
         call(

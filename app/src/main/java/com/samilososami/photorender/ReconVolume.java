@@ -188,7 +188,7 @@ final class ReconVolume {
             sd = ((1 - ay) * (d0 + (d1 - d0) * ax) + ay * (d2 + (d3 - d2) * ax)) - Z;
           }
           if (sd < -mu || sd > mu) continue;
-          int w0 = weight[at] & 255, add = s == SENSOR ? 5 : s == STEREO ? 3 : 1;
+          int w0 = weight[at] & 255, add = fusionWeight(s);
           if (neuralOnly && w0 == 0) neuralVoxels++;
           float t = (float) (sd / mu), alpha = add / (float) (w0 + add);
           sdf[at] += alpha * (t - sdf[at]);

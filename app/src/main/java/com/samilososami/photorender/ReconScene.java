@@ -7,7 +7,21 @@ import java.util.*;
  * range.
  */
 final class ReconScene {
-  static final int SENSOR = 3, STEREO = 2, NEURAL = 1;
+  static final int SENSOR = 3, STEREO = 2, NEURAL = 1, SMOOTHED = 4;
+
+  static boolean independent(int support) {
+    return support == SENSOR || support == STEREO;
+  }
+
+  static int fusionWeight(int support) {
+    return support == SENSOR ? 5 : support == STEREO ? 3 : support == SMOOTHED ? 2 : 1;
+  }
+
+  static int depthSupport(String source) {
+    return source.isEmpty() || "arcore-raw".equals(source) || "physical".equals(source)
+        ? SENSOR
+        : SMOOTHED;
+  }
 
   interface Tick {
     void run() throws Exception;
@@ -24,6 +38,7 @@ final class ReconScene {
     float[] featureDepth; // independent projected 3D feature depths (sparse)
     double[] target;
     boolean metric;
+    String depthSource = "";
 
     View(String id, int w, int h, int[] rgb, double[] k) {
       this.id = id;
@@ -162,6 +177,16 @@ final class ReconScene {
     return out.size() > limit ? out.subList(0, limit) : out;
   }
 
+  static boolean distinctWitness(View a, View b, double[] point) {
+    if (distance(a.c, b.c) < (a.metric ? .003 : .0003)) return false;
+    double ax = a.c[0] - point[0], ay = a.c[1] - point[1], az = a.c[2] - point[2];
+    double bx = b.c[0] - point[0], by = b.c[1] - point[1], bz = b.c[2] - point[2];
+    double n1 = ax * ax + ay * ay + az * az, n2 = bx * bx + by * by + bz * bz;
+    double cos = (ax * bx + ay * by + az * bz) / Math.sqrt(n1 * n2);
+    // Require real angular separation; duplicated capture poses are not distinct depth rays.
+    return Double.isFinite(cos) && cos < .999961923;
+  }
+
   /**
    * Test 3D reprojection BEFORE combining predictions: inferred pixels must agree with an
    * independent, non-neural ray/depth. Do not let two single-view hallucinations validate each
@@ -169,7 +194,7 @@ final class ReconScene {
    */
   static int[] verify(List<View> views, Tick tick) throws Exception {
     ArrayList<byte[]> keep = new ArrayList<>();
-    int[] totals = new int[4];
+    int[] totals = new int[5];
     for (View a : views) {
       tick.run();
       byte[] valid = a.support.clone();
@@ -179,7 +204,9 @@ final class ReconScene {
       for (int i = 0; i < a.n; i++) {
         if (a.support[i] == 0) continue;
         a.world(i % a.w, i / a.w, a.z[i], xyz);
-        int agree = 0, free = 0;
+        int agree = 0, free = 0, independentAgree = 0;
+        View firstWitness = null;
+        boolean distinct = false;
         for (View b : near) {
           b.project(xyz, uv);
           if (!(uv[2] > 0)) continue;
@@ -191,13 +218,22 @@ final class ReconScene {
                   ? Math.max(a.metric ? .003 : .0005, uv[2] * .010)
                   : Math.max(a.metric ? .022 : .004, uv[2] * (a.support[i] == SENSOR ? .06 : .075));
           double diff = b.z[j] - uv[2];
-          if (Math.abs(diff) <= tol) agree++;
-          else if (diff > tol * 1.6)
+          if (Math.abs(diff) <= tol) {
+            agree++;
+            if (independent(b.support[j])) {
+              independentAgree++;
+              if (a.support[i] == NEURAL) {
+                if (firstWitness == null) firstWitness = b;
+                else if (distinctWitness(firstWitness, b, xyz)) distinct = true;
+              }
+            }
+          } else if (diff > tol * 1.6)
             free++; // this visible sample would occupy independently observed free space
         }
         // Independent direct depth may legitimately see a thin region no second camera covers.
-        if (a.support[i] == NEURAL && (agree < 2 || free > 0)
-            || a.support[i] == STEREO && agree == 0
+        if (a.support[i] == NEURAL && (independentAgree < 2 || !distinct || free > 0)
+            || (a.support[i] == STEREO && independentAgree == 0)
+            || (a.support[i] == SMOOTHED && agree == 0)
             || agree == 0 && free >= 2
             || free >= 3 && free > 2 * agree) valid[i] = 0;
         if (valid[i] > 0) {

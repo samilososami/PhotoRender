@@ -80,6 +80,8 @@ final class ReconColor {
     final float voxel;
     final float[] normal, weights;
     final int[] colors;
+    float[] localGain;
+    byte[] localWitnesses;
     int[] proposed;
     boolean[] refinable;
     int validationViews, improvedViews, validationSamples;
@@ -149,10 +151,10 @@ final class ReconColor {
         int x = (int) u, y = (int) t, j = x + y * v.w;
         double ax = u - x, ay = t - y;
         int j1 = j + 1, j2 = j + v.w, j3 = j2 + 1;
-        if (v.support[j] < STEREO
-            || v.support[j1] < STEREO
-            || v.support[j2] < STEREO
-            || v.support[j3] < STEREO) continue;
+        if (!independent(v.support[j])
+            || !independent(v.support[j1])
+            || !independent(v.support[j2])
+            || !independent(v.support[j3])) continue;
         float z0 = v.z[j], z1 = v.z[j1], z2 = v.z[j2], z3 = v.z[j3];
         double lo = Math.min(Math.min(z0, z1), Math.min(z2, z3)),
             hi = Math.max(Math.max(z0, z1), Math.max(z2, z3));
@@ -191,8 +193,11 @@ final class ReconColor {
           // Independent validation photos never influenced proposed colours. Give each
           // sufficiently visible validation frame equal weight; score comparable vertices.
           double qweight = Math.max(.02, a2 * position);
-          baseErr += qweight * error(mesh.col[i], p0);
-          newErr += qweight * error(proposed[i], p0);
+          double orig = error(mesh.col[i], p0), candidate = error(proposed[i], p0);
+          baseErr += qweight * orig;
+          newErr += qweight * candidate;
+          localGain[i] += (float) (qweight * (orig - candidate));
+          if (localWitnesses[i] < 100) localWitnesses[i]++;
           ws += qweight;
           samples++;
         } else {
@@ -220,6 +225,8 @@ final class ReconColor {
     void prepare() {
       proposed = Arrays.copyOf(mesh.col, mesh.nv);
       refinable = new boolean[mesh.nv];
+      localGain = new float[mesh.nv];
+      localWitnesses = new byte[mesh.nv];
       for (int i = 0; i < mesh.nv; i++) {
         int q = i * CANDIDATES;
         double sum = 0, R = 0, G = 0, B = 0;
@@ -256,7 +263,7 @@ final class ReconColor {
       if (proposed == null) prepare();
       int changed = 0;
       for (int i = 0; i < mesh.nv; i++)
-        if (refinable[i]) {
+        if (refinable[i] && localWitnesses[i] >= 1 && localGain[i] >= 0.20f) {
           mesh.col[i] = proposed[i];
           changed++;
         }

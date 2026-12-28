@@ -16,7 +16,7 @@ The optional English [visual descriptions](field-study.en.vtt) follow the exact 
 
 ### Final cut sources
 
-The finished edit uses the actual app library still at 25.500 s, then approximately 1.15–4.20 s from a genuine 720 × 1600 Android screen recording of the ceramic orbit and pinch. Both came from the running Android emulator. The video frames were not fabricated or replaced by the reference renderer. Its synthetic specimen is identified on screen. The 1080p scored version adds +4 dB to the project's original instrumental; the silent 1080p master and 720p silent web preview do not contain audio tracks.
+The finished edit uses the actual app library still at 25.500 s, then approximately 1.15–4.20 s from a genuine 720 × 1600 Android screen recording of the ceramic orbit and pinch. At 27.650 s a cut into the central genuine viewport makes the orbit and zoom visibly larger on smaller screens; the macro shot is clearly marked as a cropped recording. Both came from the running Android emulator. The video frames were not fabricated or replaced by the reference renderer. Its synthetic specimen is identified on screen. The 1080p scored version adds +4 dB to the project's original instrumental; the silent 1080p master and 720p silent web preview do not contain audio tracks.
 
 ```
 SCORE_WAV=promo/renders/score.wav SCORE_GAIN_DB=4 promo/delivery.sh \

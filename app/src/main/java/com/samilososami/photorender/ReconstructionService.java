@@ -18,6 +18,7 @@ public class ReconstructionService extends Service {
   static final int NOTICE = 7031;
   static volatile File current;
   private volatile boolean cancelling;
+  private volatile RenderLifecycle lifecycle;
   private volatile Thread task;
   private volatile int percent;
   private volatile String stage = "Preparing reconstruction";
@@ -40,7 +41,8 @@ public class ReconstructionService extends Service {
     return null;
   }
 
-  private static PendingIntent pi(Context c, File d, String action, boolean service) {
+  private static PendingIntent pi(
+      Context c, File d, String action, boolean service, String jobToken) {
     Intent i =
         new Intent(c, service ? ReconstructionService.class : MainActivity.class)
             .setAction(action)
@@ -50,7 +52,9 @@ public class ReconstructionService extends Service {
                     .scheme("photorender")
                     .authority("scan")
                     .appendPath(d.getName())
+                    .appendPath(jobToken == null ? "project" : jobToken)
                     .build());
+    if (service) i.putExtra("jobToken", jobToken);
     int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
     if (!service) i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
     return service
@@ -67,12 +71,14 @@ public class ReconstructionService extends Service {
             .setStyle(new Notification.BigTextStyle().bigText(detail))
             .setColor(0xff889643)
             .setOnlyAlertOnce(true)
-            .setContentIntent(pi(this, d, "photorender.OPEN", false));
+            .setContentIntent(pi(this, d, "photorender.OPEN", false, null));
     if (ongoing) {
       b.setOngoing(true).setProgress(100, Math.max(0, Math.min(100, p)), p < 1);
-      if (!cancelling)
+      RenderLifecycle job = lifecycle;
+      if (job != null && job.active())
         b.addAction(
-            new Notification.Action.Builder(null, "Cancel", pi(this, d, CANCEL, true)).build());
+            new Notification.Action.Builder(null, "Cancel", pi(this, d, CANCEL, true, job.token))
+                .build());
       if (Build.VERSION.SDK_INT >= 31)
         b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
     } else b.setAutoCancel(true);
@@ -89,13 +95,7 @@ public class ReconstructionService extends Service {
       return START_NOT_STICKY;
     }
     if (CANCEL.equals(i.getAction())) {
-      if (d.equals(current)) {
-        cancelling = true;
-        stage = "Stopping after the current operation";
-        persistNotify(d, percent, stage, true);
-        Thread t = task;
-        if (t != null) t.interrupt();
-      }
+      cancelRequested(d, i.getStringExtra("jobToken"));
       if (task == null) stopSelf(id);
       return START_NOT_STICKY;
     }
@@ -125,6 +125,12 @@ public class ReconstructionService extends Service {
         return START_NOT_STICKY;
       }
       current = d;
+      String token = j.optString("jobToken", "");
+      if (token.isEmpty()) {
+        token = java.util.UUID.randomUUID().toString();
+        ProjectStore.patch(d, "jobToken", token);
+      }
+      lifecycle = new RenderLifecycle(token);
       cancelling = false;
       percent = 0;
       stage = "Preparing reconstruction";
@@ -135,7 +141,17 @@ public class ReconstructionService extends Service {
           notification(d, name, stage, 0, true),
           ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
       ProjectStore.patch(
-          d, "status", "rendering", "process", ProjectStore.PROCESS, "percent", 0, "stage", stage);
+          d,
+          "status",
+          "rendering",
+          "process",
+          ProjectStore.PROCESS,
+          "percent",
+          0,
+          "stage",
+          stage,
+          "jobPhase",
+          "active");
       ProjectStore.changed(this, d);
       task = new Thread(() -> work(d, quality, name), "photoreconstruction");
       task.start();
@@ -152,7 +168,46 @@ public class ReconstructionService extends Service {
     return START_NOT_STICKY;
   }
 
+  private synchronized void cancelRequested(File d, String token) {
+    RenderLifecycle job = lifecycle;
+    if (!d.equals(current) || job == null || !job.cancel(token)) return;
+    cancelling = true;
+    persistNotify(d, percent, "Stopping after the current operation", true);
+    Thread t = task;
+    if (t != null) t.interrupt();
+  }
+
+  private synchronized void beginPublication(File d) {
+    checkCancel();
+    RenderLifecycle job = lifecycle;
+    if (job == null || !job.beginCommit()) throw new CancellationException();
+    persistNotify(d, 99, "Saving final model", true);
+  }
+
+  private synchronized void finishOutcome(File d, String outcome, String details, int progress)
+      throws Exception {
+    // This write and cancelRequested use the same lock. No accepted late cancel can replace it.
+    RenderLifecycle job = lifecycle;
+    if (job != null) job.finish();
+    ProjectStore.patch(
+        d,
+        "status",
+        outcome,
+        "stage",
+        details,
+        "percent",
+        progress,
+        "jobPhase",
+        "finished",
+        "rendered",
+        outcome.equals("complete")
+            ? System.currentTimeMillis()
+            : ProjectStore.read(d).optLong("rendered", 0));
+  }
+
   private synchronized void persistNotify(File d, int p, String text, boolean force) {
+    RenderLifecycle job = lifecycle;
+    if (job == null || job.finished() || (!force && !job.active())) return;
     long now = SystemClock.elapsedRealtime();
     boolean changed = !stage.equals(text) || p != percent;
     if (!force && (!changed || (now - lastSaved < 500 && p < 100))) return;
@@ -169,7 +224,9 @@ public class ReconstructionService extends Service {
           "stage",
           stage,
           "process",
-          ProjectStore.PROCESS);
+          ProjectStore.PROCESS,
+          "jobPhase",
+          job.finalizing() ? "finalizing" : job.cancelled() ? "cancelling" : "active");
       String name = ProjectStore.read(d).optString("name", "Project");
       nm.notify(NOTICE, notification(d, name, stage, percent, true));
       ProjectStore.changed(this, d);
@@ -247,37 +304,48 @@ public class ReconstructionService extends Service {
         throw new IOException("No usable points in this reconstruction.");
       checkCancel();
       RenderFiles.checkpoint(d, tmp);
-      checkCancel();
+      beginPublication(d);
       RenderFiles.publish(d, tmp);
       end = "Reconstruction complete";
-      ProjectStore.patch(
-          d,
-          "status",
-          "complete",
-          "stage",
-          end,
-          "percent",
-          100,
-          "rendered",
-          System.currentTimeMillis());
+      finishOutcome(d, "complete", end, 100);
       ok = true;
     } catch (Throwable e) {
-      boolean cancelled =
-          cancelling || e instanceof CancellationException || e instanceof InterruptedException;
+      boolean cancelled;
+      synchronized (this) {
+        cancelled =
+            cancelling || e instanceof CancellationException || e instanceof InterruptedException;
+        RenderLifecycle job = lifecycle;
+        if (job != null) job.finish();
+      }
+      // An accepted cancellation interrupts the worker. Recovery must not inherit that interrupt.
+      Thread.interrupted();
       end =
           cancelled
               ? "Cancelled. Your source frames are safe."
               : e instanceof OutOfMemoryError
                   ? "Device memory ran low. Try Balanced quality or fewer frames."
                   : ProjectStore.message(e);
+      boolean repaired = true;
       try {
         restorePublished(d);
-        ProjectStore.patch(d, "status", cancelled ? "draft" : "error", "stage", end, "percent", 0);
-      } catch (Exception write) {
-        android.util.Log.e("PhotoRender", "Cannot save job outcome", write);
+      } catch (Exception failedRestore) {
+        repaired = false;
+        end =
+            "Previous model recovery is pending. Source frames are safe; reopen the project to"
+                + " recover it.";
+        android.util.Log.e("PhotoRender", "Cannot restore previous output yet", failedRestore);
+      }
+      try {
+        finishOutcome(d, cancelled && repaired ? "draft" : "error", end, 0);
+      } catch (Exception failedWrite) {
+        android.util.Log.e("PhotoRender", "Cannot save job outcome", failedWrite);
       }
     } finally {
-      if (cpu != null && cpu.isHeld()) cpu.release();
+      if (cpu != null && cpu.isHeld())
+        try {
+          cpu.release();
+        } catch (RuntimeException ignored) {
+        }
       Thread.interrupted();
       try {
         if (ok || !new File(tmp, "publishing").exists()) ProjectStore.erase(tmp);
@@ -312,7 +380,8 @@ public class ReconstructionService extends Service {
   @Override
   public void onDestroy() {
     Thread t = task;
-    if (t != null) {
+    RenderLifecycle job = lifecycle;
+    if (t != null && job != null && job.cancel(job.token)) {
       cancelling = true;
       t.interrupt();
     }

@@ -1,0 +1,6 @@
+<resources>
+<style name="PhotoRenderTheme" parent="PhotoRenderBaseTheme">
+<item name="android:windowSplashScreenBackground">@color/photorender_dark</item>
+<item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+</style>
+</resources>

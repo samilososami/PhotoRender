@@ -31,8 +31,8 @@ No subscription, credits or account. The application does not upload your images
 
 ## Get started
 
-1. Install the signed APK from [Releases](https://github.com/samilososami/PhotoRender/releases/latest). Android may ask you to allow installation from your chosen browser or file manager; do so only for the downloaded PhotoRender APK from this repository.
-2. Keep the subject stationary, evenly lit and textured. New scan → choose Object or Space. Grant camera permission when requested.
+1. Install the signed APK from [Releases](https://github.com/samilososami/PhotoRender/releases/latest). For a modern ARM64 phone including the Galaxy S23 Ultra, choose **PhotoRender-v0.1.0-arm64.apk**; the universal APK also includes x86_64 for compatible devices/emulators. Android may ask you to allow installation from your chosen browser or file manager; do so only for the downloaded PhotoRender APK from this repository.
+2. Keep the subject stationary, evenly lit and textured. New scan → choose Object or Room. Grant camera permission when requested.
 3. For an object, move around it in a slow circle from roughly **0.5 m or more**. Keep the object centred, use substantial overlap (around 70–80%), include a second elevation and closer views if still trackable. Do not rotate in place or move the object. For rooms, walk slowly across overlapping viewpoints. Reflective, transparent, very small, moving or textureless subjects are difficult.
 4. Save the captured frames and start **Balanced**. Try Detail only when a scan is already usable. More distinct, overlapping, sharp views can help; duplicate or poor views do not.
 5. Inspect the result. Export PLY or GLB via the system file picker; in Blender select **File → Import → Stanford PLY** or **glTF 2.0**. PLY stores colour per vertex (use a colour attribute in your material); GLB includes a vertex-colour material. Save important exports before removing the app.
@@ -46,7 +46,7 @@ The camera captures RGB, lens intrinsics and, when possible, ARCore's calibrated
 ### Important limitations
 
 - This is an independent early release, not Polycam or KIRI Engine, and not a replacement for a calibrated industrial scanner.
-- Android 10+; OpenGL ES 3.0. ARCore and its Depth API are optional. Google lists the Galaxy S23 Ultra as Depth API compatible, but a rooted device, OS modifications or an unavailable Google Play Services for AR installation can prevent tracking. Setting up Google's AR services may require internet once; reconstruction itself is offline.
+- Android 10+, 64-bit ARM or x86_64; OpenGL ES 3.0. ARCore and its Depth API are optional. Google lists the Galaxy S23 Ultra as Depth API compatible, but a rooted device, OS modifications or an unavailable Google Play Services for AR installation can prevent tracking. Setting up Google's AR services may require internet once; reconstruction itself is offline.
 - Camera-based depth is **estimated**, not physical LiDAR. AR measurements can drift. Untracked photo-only models use arbitrary scale; no reliable lengths can be inferred. Meshes can contain holes, noise and background; unseen surfaces cannot be recovered reliably. Very glossy, uniform or transparent objects can fail. The neural model cannot recover absent observations.
 - Detail depends on capture coverage, device memory and scene complexity. Large rooms demand more compute and memory. Stop or use Balanced if the phone becomes hot. No promise of a specific frame rate or render time on a real device.
 - Examples and benchmark screenshots are explicitly **synthetic controlled fixtures**, not physical phone scan samples.
@@ -68,7 +68,7 @@ cd PhotoRender
 
 The optional model download fetches the official MiDaS TFLite model and verifies its SHA-256. It is included in distributed APKs. No model is downloaded while scanning. Development APK: `app/build/outputs/apk/debug/app-debug.apk`. Release APKs use a separate signing key; building locally does not require the official release key.
 
-See our [model selection experiments](docs/AI-MODELS.md), [quantitative reconstruction evidence](tests/BENCHMARK_RESULTS.md) and [fixture reproduction guide](tests/README.md). See the [integration contract](docs/CONTRACT.md) for the frame and model formats, and [viewer notes](docs/VIEWER.md) for import/export details.
+See the [release review and before/after comparison](docs/RELEASE-QUALITY.md), [model selection experiments](docs/AI-MODELS.md), [quantitative reconstruction evidence](tests/BENCHMARK_RESULTS.md) and [fixture reproduction guide](tests/README.md). See the [integration contract](docs/CONTRACT.md) for the frame and model formats, and [viewer notes](docs/VIEWER.md) for import/export details.
 
 ## Credits and licensing
 

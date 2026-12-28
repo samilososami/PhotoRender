@@ -26,8 +26,8 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
     private CaptureInstrument reticle,gauge;private TextView modeLabel,status,counter,headline,hint,metric,finish,auto,shutter;
     private CaptureFlow flow;private CaptureFiles store;private CaptureTracked ar;private CapturePhotos photos;
     private boolean object,resumed=false,prompt=false,checkedDraft=false,installRequested=false,activeAr=false,checking=false,terminal=false;
-    private boolean freshPhotoPreference=false,cameraRequested=false,cameraFault=false;private int checkGen;
-    private long transientUntil=0,liveTime=0,lastReady=0;private int shownCount;
+    private boolean freshPhotoPreference=false,cameraRequested=false,cameraFault=false,photoNotice=false;private int checkGen;
+    private long transientUntil=0,liveTime=0,lastReady=0;private int shownCount;private final CaptureGuidance.Announcer announcer=new CaptureGuidance.Announcer();
     @Override public void onCreate(Bundle b){
         super.onCreate(b);setResult(RESULT_CANCELED);
         getWindow().setStatusBarColor(COAL);getWindow().setNavigationBarColor(COAL);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -165,7 +165,7 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
             checkedDraft=true;
             if(store.tracked>0){prompt=true;
                 new AlertDialog.Builder(this).setTitle("Continue this project?")
-                .setMessage("Your "+shownCount+" saved views are safe. A new tracking pass starts in a separate coordinate system. Reconstruction uses the strongest coherent pass rather than joining unrelated positions.")
+                .setMessage("Your "+shownCount+" saved views are safe. A new tracking pass starts in a separate coordinate system. Before reconstruction, select which separate pass to use. Photos from unrelated tracking origins cannot be joined automatically.")
                 .setPositiveButton(shownCount>=minimum()?"Use saved views":"Keep saved draft",(d,v)->{prompt=false;if(shownCount>=minimum())finishCapture();else finish();})
                 .setNegativeButton("New pass",(d,v)->{prompt=false;begin();})
                 .setOnCancelListener(d->{prompt=false;finish();}).show();return;}
@@ -184,7 +184,7 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
                 if(!resumed||terminal||g!=checkGen)return;checking=false;checkGen++;
                 if(a.isSupported()){
                     boolean installed=a==ArCoreApk.Availability.SUPPORTED_INSTALLED;
-                    if(installed&&getPreferences(MODE_PRIVATE).getBoolean("arNotice",false)){startAR(true);return;}
+                    if(installed&&getPreferences(MODE_PRIVATE).getBoolean("arNotice",false)&&store.count==store.tracked){startAR(true);return;}
                     methodPrompt(installed);
                 }else{freshPhotoPreference=true;startPhotos();}
             }));
@@ -194,15 +194,29 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
     private void methodPrompt(boolean installed){
         if(!resumed||terminal)return;prompt=true;
         AlertDialog d=new AlertDialog.Builder(this).setTitle(installed?"Tracked capture":"Enable tracked capture?")
-            .setMessage((installed?"Track camera positions and use AR depth when available.":"Google Play Services for AR must be installed or updated for tracked capture. Photo guide works without it.")
+            .setMessage((installed?"Track camera positions and use AR depth when available.":"Google Play Services for AR must be installed or updated for tracked capture. Photo guide works without it.")+"\n\nTracked capture is recommended. Photo-only reconstruction is experimental: it may fail or produce a model without reliable scale."
+            +(store.count>store.tracked?"\n\nExisting photo-only views do not share tracked positions. Choose a separate source before reconstruction.":"")
             +"\n\nThis application runs on Google Play Services for AR (ARCore), which is provided by Google and governed by the Google Privacy Policy.")
             .setPositiveButton(installed?"Use tracking":"Set up AR",(which,v)->{prompt=false;getPreferences(MODE_PRIVATE).edit().putBoolean("arNotice",true).apply();startAR(true);})
-            .setNegativeButton("Photo guide",(which,v)->{prompt=false;freshPhotoPreference=true;startPhotos();})
+            .setNegativeButton("Photo guide",(which,v)->{prompt=false;photoNotice=true;getPreferences(MODE_PRIVATE).edit().putBoolean("photoNotice",true).apply();freshPhotoPreference=true;startPhotos();})
             .setNeutralButton("Privacy policy",null)
             .setOnCancelListener(which->{prompt=false;freshPhotoPreference=true;startPhotos();}).create();
         d.setOnShowListener(x->d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
             try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://policies.google.com/privacy")));}catch(Exception ignored){}
         }));d.show();
+    }
+    private void announce(String message){if(message!=null&&!message.isEmpty()&&resumed&&!terminal)status.announceForAccessibility(message);}
+    private static final String PHOTO_LIMIT="Photo-only reconstruction is experimental. It may fail or produce a model without reliable scale.";
+    private void photoChoice(Runnable continuation){
+        if(prompt||terminal)return;
+        flow.stop();styleAuto();prompt=true;
+        boolean mixed=store.tracked>0;
+        new AlertDialog.Builder(this).setTitle("Use photo guide?")
+            .setMessage(PHOTO_LIMIT+" Tracked capture is recommended when available."
+                +(mixed?"\n\nExisting tracked views stay separate. New photos do not share their positions; choose a source before reconstruction.":""))
+            .setPositiveButton("Use photo guide",(d,v)->{prompt=false;continuation.run();})
+            .setNegativeButton("Stay",(d,v)->{prompt=false;begin();})
+            .setOnCancelListener(d->{prompt=false;begin();}).show();
     }
     private void startAR(boolean mayInstall){
         if(!resumed||terminal)return;Session s=null;
@@ -219,10 +233,18 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
     private void fallback(String reason){
         if(terminal||isFinishing())return;
         if(ar!=null){if(activeAr)try{ar.pause();}catch(Exception ignored){}activeAr=false;try{ar.close();}catch(Exception ignored){}ar=null;}
-        flow.stop();freshPhotoPreference=true;startPhotos();warning(reason);
+        flow.stop();freshPhotoPreference=true;startPhotos();warning(reason+(store.tracked>0?" Tracked views remain separate; choose a source later.":""));
     }
     private void startPhotos(){
         if(photos!=null||terminal||!resumed)return;
+        if(!photoNotice&&!getPreferences(MODE_PRIVATE).getBoolean("photoNotice",false)){
+            prompt=true;
+            new AlertDialog.Builder(this).setTitle("Photo guide")
+                .setMessage(PHOTO_LIMIT+" Tracked capture is recommended when available. Photos stay local.")
+                .setPositiveButton("Continue",(d,v)->{prompt=false;photoNotice=true;getPreferences(MODE_PRIVATE).edit().putBoolean("photoNotice",true).apply();startPhotos();})
+                .setNegativeButton("Leave capture",(d,v)->{prompt=false;finish();})
+                .setOnCancelListener(d->{prompt=false;finish();}).show();return;
+        }
         cameraLayer.removeAllViews();flow.beginSource();styleAuto();
         try{
             photos=new CapturePhotos(this,this,flow,msg->main.post(()->{
@@ -246,6 +268,7 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
     @Override public void live(CaptureFlow.State s){
         main.post(()->{if(terminal||isFinishing()||!resumed)return;liveTime=SystemClock.elapsedRealtime();
             status.setText(s.status);status.setTextColor(s.tracked?LIME:PAPER);
+            announce(announcer.tracking(s.status,s.title+". "+s.detail,liveTime));
             if(!s.metric.isEmpty())lastReady=liveTime;
             cameraFault="CAMERA OFFLINE".equals(s.status)&&ar==null;
             shutter.setText(cameraFault?"Retry camera":"Capture");shutter.setContentDescription(cameraFault?"Retry the rear camera":"Capture a new viewpoint");
@@ -256,7 +279,7 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
     }
     @Override public void warning(String message){
         main.post(()->{if(terminal||isFinishing()||!resumed)return;
-            transientUntil=SystemClock.elapsedRealtime()+2100;hint.setText(message);styleAuto();
+            long now=SystemClock.elapsedRealtime();transientUntil=now+2100;hint.setText(message);styleAuto();announce(announcer.warning(message,now));
         });
     }
     @Override public void saved(int total,boolean depth){
@@ -271,16 +294,27 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
         if(prompt||terminal)return;flow.stop();styleAuto();prompt=true;
         boolean tracked=ar!=null;
         String m=object?"1. Start about 0.5 m or more from a still, matte subject. Use a textured background.\n2. Walk around it at about the same distance. Keep two thirds of the previous view in frame.\n3. Add a higher pass for the top. Move your feet; turning in place or spinning the object breaks the geometry.":"1. Start in one corner with both wall and floor visible.\n2. Walk the perimeter in small steps; overlap the last frame. Do not just pan in place.\n3. Revisit corners from another height. Avoid mirrors and moving people.";
-        m+="\n\n"+(tracked?"The orbit sectors or floor trail reflect actual camera positions, not surface completeness.":"Photo guide saves RGB only. Its overlap hint checks shared image detail; it does not measure pose, depth or coverage.");
+        m+="\n\n"+(tracked?"The orbit sectors or floor trail reflect actual camera positions, not surface completeness.":"Photo guide saves RGB only. Its overlap hint checks shared image detail; it does not measure pose, depth or coverage. Reconstruction is experimental and may lack reliable scale.");
         if(tracked)m+="\n\nDistance is an AR estimate. Room cells are 35 cm on the floor plane; the path measures horizontal travel between saved views.";
         if(tracked)m+="\n\nTracked mode uses Google Play Services for AR (ARCore), provided by Google and governed by the Google Privacy Policy.";
         AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle(object?"Object capture guide":"Room capture guide").setMessage(m)
             .setPositiveButton("Back to camera",(d,v)->prompt=false)
             .setOnCancelListener(d->prompt=false);
-        if(!tracked)b.setNegativeButton("Check AR support",(d,v)->{prompt=false;if(photos!=null){photos.close();photos=null;}
-            freshPhotoPreference=false;cameraLayer.removeAllViews();begin();});
-        else b.setNegativeButton("Use photo guide",(d,v)->{prompt=false;fallback("Switched to photo guide. New photos have no tracking data.");});
+        if(!tracked)b.setNegativeButton("Check AR support",(d,v)->{
+            prompt=false;
+            if(store.count>store.tracked){prompt=true;
+                new AlertDialog.Builder(this).setTitle("Try new tracked pass?")
+                    .setMessage("Photos already saved have no measured camera positions. New tracked views form a separate pass; mixed views will not automatically fuse. Choose your source before reconstruction.")
+                    .setPositiveButton("Check tracking",(dlg,which)->{prompt=false;checkTracking();})
+                    .setNegativeButton("Stay",(dlg,which)->prompt=false).setOnCancelListener(dlg->prompt=false).show();
+            }else checkTracking();
+        });
+        else b.setNegativeButton("Use photo guide",(d,v)->{prompt=false;photoChoice(()->{photoNotice=true;getPreferences(MODE_PRIVATE).edit().putBoolean("photoNotice",true).apply();fallback("Switched to photo guide. New photos have no tracking data.");});});
         b.show();
+    }
+    private void checkTracking(){
+        if(photos!=null){photos.close();photos=null;}
+        freshPhotoPreference=false;cameraLayer.removeAllViews();begin();
     }
     private void finishCapture(){
         flow.stop();styleAuto();

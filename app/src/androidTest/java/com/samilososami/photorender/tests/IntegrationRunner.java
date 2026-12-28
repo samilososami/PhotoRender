@@ -10,6 +10,7 @@ public final class IntegrationRunner extends Instrumentation {
     private Bundle args;
     @Override public void onCreate(Bundle b) { super.onCreate(b); args=b; start(); }
     @Override public void onStart() {
+        if ("home-service".equals(args.getString("suite", ""))) { new com.samilososami.photorender.HomeServiceRunner(this,args).run(); return; }
         Bundle out = new Bundle();
         try {
             String id = args.getString("scan", "");

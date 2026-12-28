@@ -496,33 +496,60 @@ class Film:
             footer(d, GREY, t, "ANDROID RECONSTRUCTION  /  SYNTHETIC RGB-D")
         elif t < 30.7:
             tt = t - 25.5
-            top(d, 5, "ON DEVICE", INK)
-            stamp(d, 47, 151, "NO ACCOUNT REQUIRED", INK)
-            txt(d, 40, 210, "Keep it", 87, INK, HEAVY)
-            txt(d, 40, 305, "local.", 87, INK, HEAVY)
-            txt(d, 47, 472, "Process on Android. Export the mesh.", 23, INK, REG)
-            if self.ss:
-                screen = self.ss2 if self.ss2 is not None and tt >= 2.15 else self.ss
-                if self.viewer_frames and tt >= 2.15:
+            # The first full screen establishes that this is a real Android interface.
+            # Then a separate macro shot lets the actual gesture and model read on mobile.
+            if self.ss and (self.ss2 is not None or self.viewer_frames) and tt >= 2.15:
+                screen = self.ss2
+                if self.viewer_frames:
                     idx = min(
                         len(self.viewer_frames) - 1, max(0, int((tt - 2.15) * 30))
                     )
                     with Image.open(self.viewer_frames[idx]) as shot:
                         screen = shot.convert("RGB")
-                w = 240
-                h = min(516, w * screen.height / screen.width)
-                w = h * screen.width / screen.height
-                xx = 938 - w / 2
-                yy = 345 - h / 2 - 9 * ease(tt / 4.5)
-                rect(d, (xx - 4, yy - 4, xx + w + 4, yy + h + 4), INK)
-                place(im, screen, xx, yy, w, h)
-                stamp(d, 677, 612, "RUNNING APP  /  ANDROID EMULATOR", INK)
+                # Preserve the center viewport, perspective switch and original grid.
+                # No simulated controls, invented gesture, enhancement, or substitute mesh.
+                im.paste(BLACK, (0, 0, *im.size))
+                top(d, 5, "ON DEVICE  /  INSPECT", GREEN)
+                stamp(d, 47, 150, "MODEL INSPECTOR", GREEN)
+                txt(d, 41, 214, "Look", 100, PAPER, HEAVY)
+                txt(d, 41, 319, "closer.", 100, PAPER, HEAVY)
+                txt(d, 48, 475, "Orbit and zoom the actual mesh.", 24, PAPER, REG)
+                source_label = (
+                    "ANDROID VIEWER  /  CROPPED RECORDING"
+                    if self.viewer_frames
+                    else "ANDROID VIEWER  /  CROPPED SCREEN"
+                )
+                txt(d, 48, 536, source_label, 16, GREEN, MONO)
+                view = screen.crop(
+                    (0, round(screen.height * 0.163), screen.width, round(screen.height * 0.731))
+                )
+                h = 605
+                w = h * view.width / view.height
+                xx, yy = 939 - w / 2, 52
+                place(im, view, xx, yy, w, h)
+                capret(d, xx - 2, yy, w + 4, h, "#62766b")
+                footer(d, GREY, t, "RUNNING APP  /  ANDROID EMULATOR")
             else:
-                r = geo.draw(504, 486, 4.55 + tt * 0.26, 0.24, 420, 0)
-                paste(im, r, 689, 103)
-                capret(d, 684, 98, 511, 490, "#7c847a")
-                stamp(d, 695, 111, "EXPORTED FILE   /   MODEL.PLY", INK)
-            footer(d, INK, t, "OFFLINE 3D SCANNING")
+                top(d, 5, "ON DEVICE", INK)
+                stamp(d, 47, 151, "NO ACCOUNT REQUIRED", INK)
+                txt(d, 40, 210, "Keep it", 87, INK, HEAVY)
+                txt(d, 40, 305, "local.", 87, INK, HEAVY)
+                txt(d, 47, 472, "Process on Android. Export the mesh.", 23, INK, REG)
+                if self.ss:
+                    screen = self.ss
+                    h = 568
+                    w = h * screen.width / screen.height
+                    xx = 938 - w / 2
+                    yy = 345 - h / 2 - 9 * ease(tt / 2.15)
+                    rect(d, (xx - 4, yy - 4, xx + w + 4, yy + h + 4), INK)
+                    place(im, screen, xx, yy, w, h)
+                    stamp(d, 677, 633, "RUNNING APP  /  ANDROID EMULATOR", INK)
+                else:
+                    r = geo.draw(504, 486, 4.55 + tt * 0.26, 0.24, 420, 0)
+                    paste(im, r, 689, 103)
+                    capret(d, 684, 98, 511, 490, "#7c847a")
+                    stamp(d, 695, 111, "EXPORTED FILE   /   MODEL.PLY", INK)
+                footer(d, INK, t, "OFFLINE 3D SCANNING")
         else:
             tt = t - 30.7
             im.paste(BLACK, (0, 0, *im.size))

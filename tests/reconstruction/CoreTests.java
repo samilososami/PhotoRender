@@ -132,10 +132,96 @@ public final class CoreTests {
         "two consistent measured witnesses admit bounded neural depth");
   }
 
+  static void provenance() throws Exception {
+    int i = 40 * 100 + 50;
+    View a = plane(0, false), b = plane(.05, false), c = plane(.05, false);
+    a.support[i] = NEURAL;
+    ReconScene.verify(Arrays.asList(a, b, c), () -> {});
+    expect(a.support[i] == 0, "identical camera poses do not count as two neural witnesses");
+    a.support[i] = NEURAL;
+    c = plane(-.05, false);
+    Arrays.fill(b.support, (byte) SMOOTHED);
+    Arrays.fill(c.support, (byte) SMOOTHED);
+    int[] stats = ReconScene.verify(Arrays.asList(a, b, c), () -> {});
+    expect(a.support[i] == 0, "smoothed depth cannot independently corroborate neural");
+    expect(
+        stats[SMOOTHED] > 10000 && stats[SENSOR] > 5000,
+        "smoothed and physical sample provenance distinct");
+    expect(
+        fusionWeight(SMOOTHED) < fusionWeight(STEREO)
+            && fusionWeight(STEREO) < fusionWeight(SENSOR),
+        "estimated depth downweighted");
+    expect(
+        depthSupport("arcore-automatic") == SMOOTHED
+            && depthSupport("arcore-raw") == SENSOR
+            && depthSupport("") == SENSOR,
+        "recorded depth source mapping");
+    List<View> smooth = Arrays.asList(plane(-.06, false), plane(0, false), plane(.06, false));
+    for (View v : smooth) Arrays.fill(v.support, (byte) SMOOTHED);
+    stats = ReconScene.verify(smooth, () -> {});
+    ReconVolume vol = new ReconVolume(smooth, false, false);
+    for (View v : smooth) vol.integrate(v, () -> {});
+    expect(
+        stats[SMOOTHED] > 10000 && stats[SENSOR] == 0 && vol.surface(() -> {}).nf > 200,
+        "overlapping smooth-only estimation remains renderable");
+  }
+
+  static void selection() throws Exception {
+    LinkedHashMap<String, Integer> groups = new LinkedHashMap<>();
+    groups.put("A", 2);
+    try {
+      ReconSelection.resolve("auto", 32, 30, groups);
+      throw new AssertionError("mixed sources selected silently");
+    } catch (java.io.IOException expected) {
+      checks++;
+    }
+    expect(
+        "photos".equals(ReconSelection.resolve("photos", 32, 30, groups)), "explicit all-RGB path");
+    double[] originalPose = plane(.05, false).c;
+    String photo = ReconSelection.resolve("photos", 32, 30, groups);
+    expect(
+        ReconSelection.poseForSource(photo, originalPose) == null,
+        "explicit photos drops saved AR poses even when valid");
+    String tracked = ReconSelection.resolve("tracked:A", 32, 30, groups);
+    expect(
+        ReconSelection.poseForSource(tracked, originalPose) == originalPose,
+        "explicit tracked preserves its saved pose");
+    expect(
+        "legacy".equals(ReconSelection.sessionId("  "))
+            && "legacy".equals(ReconSelection.sessionId(null))
+            && "A".equals(ReconSelection.sessionId("A")),
+        "source inventory normalizes blank sessions consistently");
+
+    expect(
+        "tracked:A".equals(ReconSelection.resolve("tracked:A", 32, 30, groups)),
+        "exact selected tracked session");
+    try {
+      ReconSelection.resolve("tracked:B", 32, 30, groups);
+      throw new AssertionError("wrong group selected");
+    } catch (java.io.IOException expected) {
+      checks++;
+    }
+    expect(
+        "tracked:A".equals(ReconSelection.resolve("auto", 2, 0, groups)),
+        "unambiguous auto tracked");
+    groups.put("B", 2);
+    try {
+      ReconSelection.resolve("auto", 4, 0, groups);
+      throw new AssertionError("tracking origins mixed");
+    } catch (java.io.IOException expected) {
+      checks++;
+    }
+    groups.clear();
+    expect(
+        "photos".equals(ReconSelection.resolve("auto", 3, 3, groups)), "unambiguous auto photos");
+  }
+
   public static void main(String[] args) throws Exception {
     projection();
     surface();
     neural();
+    provenance();
+    selection();
     expect(
         requiredPhotoViews(40) == 10 && requiredPhotoViews(27) == 7 && requiredPhotoViews(3) == 3,
         "photo-only component must cover enough tested cameras");
