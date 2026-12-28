@@ -973,7 +973,7 @@ public final class ViewerActivity extends Activity {
       return;
     }
     JSONObject r = state.result;
-    ViewerMesh m = state.active != null && state.active.vertices() > 0 ? state.active : state.mesh;
+    ViewerMesh m = ViewerDetails.shown(state.mesh, state.active);
     Boolean recordedScale = ModelFacts.metric(r.opt("metric"));
     boolean metric = Boolean.TRUE.equals(recordedScale);
     String scale =
@@ -1004,15 +1004,14 @@ public final class ViewerActivity extends Activity {
           .append(numbers(r.optInt("refinedColorVertices")))
           .append(" vertices\n");
     }
-    if (!ViewerCrop.full(state.shownLimits))
-      text.append(
-          "\nTrimmed preview (whole triangles only; open boundaries). Original unchanged.\n");
-    text.append("\nScale\n").append(scale).append("\n\nBounds (X × Y × Z)\n");
-    for (int i = 0; i < 3; i++) {
-      if (i > 0) text.append(" × ");
-      text.append(String.format(Locale.US, "%.3g", m.max[i] - m.min[i]));
+    if (!ViewerCrop.full(state.shownLimits)) {
+      if (m.vertices() == 0)
+        text.append("\nEmpty trimmed preview. No geometry inside bounds. Adjust or reset the trim. Original unchanged.\n");
+      else
+        text.append("\nTrimmed preview (whole triangles only; open boundaries). Original unchanged.\n");
     }
-    text.append(metric ? " m" : " units");
+    text.append("\nScale\n").append(scale).append("\n\nBounds (X × Y × Z)\n");
+    text.append(ViewerDetails.bounds(m, metric));
     JSONArray warnings = r.optJSONArray("warnings");
     if (warnings != null && warnings.length() > 0) {
       text.append("\n\nReconstruction notes");

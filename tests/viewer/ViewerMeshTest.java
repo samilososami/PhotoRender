@@ -133,6 +133,21 @@ public final class ViewerMeshTest {
         "source changed on crop");
     ViewerMesh empty = ViewerCrop.select(m, new int[] {45, 55, 0, 100, 0, 100}, () -> false);
     assertTrue(empty.vertices() == 0 && empty.faces() == 0, "empty crop");
+    assertTrue(ViewerDetails.shown(m, empty) == empty, "empty details must not borrow source geometry");
+    assertTrue(ViewerDetails.bounds(empty, true).equals("Unavailable for an empty selection.")
+        && ViewerDetails.bounds(empty, false).equals("Unavailable for an empty selection."), "empty bounds unavailable for every scale");
+    assertTrue(ViewerDetails.bounds(trimmed, true).equals("3.00 × 1.50 × 0.00 m"), "nonempty trimmed bounds retained");
+    File potteryFile = new File("app/src/main/assets/examples/pottery/model.ply");
+    byte[] potteryBefore = Files.readAllBytes(potteryFile.toPath());
+    ViewerMesh pottery = ViewerMesh.read(potteryFile);
+    ViewerMesh potteryEmpty = ViewerCrop.select(pottery, new int[] {0, 10, 0, 10, 0, 10}, () -> false);
+    assertTrue(potteryEmpty.vertices() == 0 && potteryEmpty.faces() == 0
+        && ViewerDetails.shown(pottery, potteryEmpty) == potteryEmpty
+        && ViewerDetails.bounds(potteryEmpty, true).equals("Unavailable for an empty selection."), "bundled pottery XYZ 0–10% empty details");
+    ViewerMesh potteryReset = ViewerCrop.select(pottery, ViewerCrop.full(), () -> false);
+    assertTrue(potteryReset == pottery && potteryReset.vertices() == 34242 && potteryReset.faces() == 67654
+        && ViewerDetails.bounds(potteryReset, true).endsWith(" m")
+        && Arrays.equals(potteryBefore, Files.readAllBytes(potteryFile.toPath())), "reset full pottery counts and original bytes");
     try {
       ViewerExport.glb(empty, new ByteArrayOutputStream(), p -> {});
       throw new AssertionError("exported empty");
