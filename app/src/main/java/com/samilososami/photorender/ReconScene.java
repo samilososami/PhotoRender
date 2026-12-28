@@ -187,63 +187,100 @@ final class ReconScene {
     return Double.isFinite(cos) && cos < .999961923;
   }
 
+  private static final class Evidence {
+    int agree, free, independentAgree;
+    boolean distinct;
+
+    void collect(View a, int i, List<View> near, double[] xyz, double[] uv) {
+      agree = free = independentAgree = 0;
+      distinct = false;
+      boolean inferred = a.support[i] == NEURAL;
+      a.world(i % a.w, i / a.w, a.z[i], xyz);
+      View firstWitness = null;
+      for (View b : near) {
+        b.project(xyz, uv);
+        if (!(uv[2] > 0)) continue;
+        int j = b.index(uv[0], uv[1]);
+        if (j < 0 || b.support[j] < STEREO) continue;
+        double tol =
+            inferred
+                ? Math.max(a.metric ? .003 : .0005, uv[2] * .010)
+                : Math.max(a.metric ? .022 : .004, uv[2] * (a.support[i] == SENSOR ? .06 : .075));
+        double diff = b.z[j] - uv[2];
+        if (Math.abs(diff) <= tol) {
+          agree++;
+          if (independent(b.support[j])) {
+            independentAgree++;
+            if (inferred) {
+              if (firstWitness == null) firstWitness = b;
+              else if (distinctWitness(firstWitness, b, xyz)) distinct = true;
+            }
+          }
+        } else if (diff > tol * 1.6) free++;
+      }
+    }
+
+    boolean reject(int kind) {
+      return kind == NEURAL && (independentAgree < 2 || !distinct || free > 0)
+          || kind == STEREO && independentAgree == 0
+          || kind == SMOOTHED && agree == 0
+          || agree == 0 && free >= 2
+          || free >= 3 && free > 2 * agree;
+    }
+  }
+
   /**
-   * Test 3D reprojection BEFORE combining predictions: inferred pixels must agree with an
-   * independent, non-neural ray/depth. Do not let two single-view hallucinations validate each
-   * other.
+   * Validate measured/stereo/estimated depth first, then neural candidates using only retained
+   * direct observations. No prediction can count a witness that was rejected by the same run. Each
+   * direct mask is computed from an immutable input set, so reciprocal geometric stereo remains
+   * valid without a raw depth sensor and view iteration order cannot affect decisions.
    */
   static int[] verify(List<View> views, Tick tick) throws Exception {
     ArrayList<byte[]> keep = new ArrayList<>();
+    ArrayList<List<View>> nearby = new ArrayList<>();
     int[] totals = new int[5];
+    Evidence e = new Evidence();
+    double[] xyz = new double[3], uv = new double[3];
+
+    // Phase 1: assess the direct measurements simultaneously. Also reject contradictory
+    // tentative neural samples conservatively against the original observations. This is
+    // a veto only; surviving neural candidates are NOT yet independently verified.
     for (View a : views) {
       tick.run();
       byte[] valid = a.support.clone();
       keep.add(valid);
       List<View> near = neighbors(a, views, 8);
-      double[] xyz = new double[3], uv = new double[3];
+      nearby.add(near);
       for (int i = 0; i < a.n; i++) {
+        if ((i & 4095) == 0) tick.run();
         if (a.support[i] == 0) continue;
-        a.world(i % a.w, i / a.w, a.z[i], xyz);
-        int agree = 0, free = 0, independentAgree = 0;
-        View firstWitness = null;
-        boolean distinct = false;
-        for (View b : near) {
-          b.project(xyz, uv);
-          if (!(uv[2] > 0)) continue;
-          int j = b.index(uv[0], uv[1]);
-          if (j < 0 || b.support[j] < STEREO) continue;
-          boolean inferred = a.support[i] == NEURAL;
-          double tol =
-              inferred
-                  ? Math.max(a.metric ? .003 : .0005, uv[2] * .010)
-                  : Math.max(a.metric ? .022 : .004, uv[2] * (a.support[i] == SENSOR ? .06 : .075));
-          double diff = b.z[j] - uv[2];
-          if (Math.abs(diff) <= tol) {
-            agree++;
-            if (independent(b.support[j])) {
-              independentAgree++;
-              if (a.support[i] == NEURAL) {
-                if (firstWitness == null) firstWitness = b;
-                else if (distinctWitness(firstWitness, b, xyz)) distinct = true;
-              }
-            }
-          } else if (diff > tol * 1.6)
-            free++; // this visible sample would occupy independently observed free space
-        }
-        // Independent direct depth may legitimately see a thin region no second camera covers.
-        if (a.support[i] == NEURAL && (independentAgree < 2 || !distinct || free > 0)
-            || (a.support[i] == STEREO && independentAgree == 0)
-            || (a.support[i] == SMOOTHED && agree == 0)
-            || agree == 0 && free >= 2
-            || free >= 3 && free > 2 * agree) valid[i] = 0;
-        if (valid[i] > 0) {
-          totals[valid[i]]++;
-          if (agree > 0) totals[0]++;
-        }
+        e.collect(a, i, near, xyz, uv);
+        if (e.reject(a.support[i])) valid[i] = 0;
       }
     }
-    for (int i = 0; i < views.size(); i++)
-      System.arraycopy(keep.get(i), 0, views.get(i).support, 0, views.get(i).n);
+    for (int k = 0; k < views.size(); k++)
+      System.arraycopy(keep.get(k), 0, views.get(k).support, 0, views.get(k).n);
+
+    // Phase 2: count evidence only from the retained support masks. Positive neural
+    // admission now requires two independently retained, distinct viewing directions.
+    // Reuse the same neighbour set; removing evidence cannot introduce a new witness.
+    for (int k = 0; k < views.size(); k++) {
+      tick.run();
+      View a = views.get(k);
+      List<View> near = nearby.get(k);
+      for (int i = 0; i < a.n; i++) {
+        if ((i & 4095) == 0) tick.run();
+        int kind = a.support[i];
+        if (kind == 0) continue;
+        e.collect(a, i, near, xyz, uv);
+        if (kind == NEURAL && e.reject(kind)) {
+          a.support[i] = 0;
+          continue;
+        }
+        totals[kind]++;
+        if (e.agree > 0) totals[0]++;
+      }
+    }
     return totals;
   }
 }

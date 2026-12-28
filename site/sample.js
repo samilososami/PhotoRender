@@ -17,6 +17,7 @@ function changeBenchmark(key){
  for(const b of benchmarkButtons)b.setAttribute("aria-pressed",String(b.dataset.benchmark===key));
  document.querySelector("#benchmark-label").textContent="Benchmark specimen / "+meta.id;
  document.querySelector("#benchmark-title").textContent=meta.title;document.querySelector("#benchmark-copy").textContent=meta.copy;
+ cv.setAttribute("aria-label","Interactive reconstruction: "+meta.title+". Drag to orbit, use arrow keys to rotate, plus and minus to zoom, or Home to reset.");
  document.querySelector("#input-count").textContent=meta.relative?meta.sourceFrames+" RGB photos / "+meta.frames+" registered":meta.frames+" RGB + depth views";document.querySelector("#scale-row").hidden=!meta.relative;document.querySelector("#vertex-count").textContent=meta.vertices.toLocaleString("en-US");document.querySelector("#face-count").textContent=meta.faces.toLocaleString("en-US");
  const link=root.querySelector(".lab-link");link.href="assets/"+key+".ply";link.download="PhotoRender-synthetic-"+key+".ply";
  const provenance=document.querySelector("#sample-provenance");provenance.href="assets/"+key+"-provenance.json";provenance.hidden=false;poster.src="assets/"+key+"-poster.webp";poster.alt=meta.alt;input.src="assets/"+key+"-input.webp";input.alt=meta.input;
@@ -97,9 +98,9 @@ async function init(){
   if(!gl)throw Error("No 3D context");
   const r=await fetch("assets/"+key+".ply");if(!r.ok)throw Error("Sample unavailable");const bytes=await r.arrayBuffer();if(stamp!==token)return;const data=parse(bytes);if(data.nv!==presets[key].vertices||data.nf!==presets[key].faces)throw Error("Sample metadata mismatch");configure(data);phase="ready";
   for(const b of modeButtons)b.disabled=false;select(selected);status.textContent="Drag to orbit. Arrow keys also rotate the model.";
- }catch(err){if(stamp!==token)return;fallback("Showing the static reconstruction. The complete PLY is still available to download.")}
+ }catch(err){if(stamp!==token)return;fallback("Interactive mesh unavailable. Showing the static reconstruction; you can try the PLY download separately.")}
 }
-cv.addEventListener("webglcontextlost",ev=>{ev.preventDefault();fallback("3D preview paused. The static reconstruction and PLY are available.")});
+cv.addEventListener("webglcontextlost",ev=>{ev.preventDefault();fallback("3D preview paused. Showing the static reconstruction; you can try the PLY download separately.")});
 cv.addEventListener("webglcontextrestored",()=>{phase="idle";init()});
 if("ResizeObserver" in window)new ResizeObserver(redraw).observe(root.querySelector(".labvisual"));else window.addEventListener("resize",redraw);
 if("IntersectionObserver" in window){const obs=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting)){obs.disconnect();init()}},{rootMargin:"200px"});obs.observe(root)}else init();

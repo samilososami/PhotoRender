@@ -122,8 +122,8 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
         if(selectable.resourceId!=0)v.setForeground(getDrawable(selectable.resourceId));return v;
     }
     private String countLabel(){return String.format(Locale.US,"VIEWS  %02d",shownCount);}
-    private void updateFinish(){boolean can=shownCount>=minimum();finish.setTextColor(can?PAPER:ASH);finish.setAlpha(can?1f:.73f);}
-    private int minimum(){return store!=null&&store.depthFrames>=2?2:3;}
+    private void updateFinish(){boolean can=canFinish();finish.setTextColor(can?PAPER:ASH);finish.setAlpha(can?1f:.73f);}
+    private boolean canFinish(){return store!=null&&store.admission().possible;}
     private void styleAuto(){
         if(ar==null){auto.setText(referencePanel.getVisibility()==View.VISIBLE?"Hide view":"Last view");auto.setContentDescription("Show or hide the previous camera view for overlap");}
         else if(referencePanel.getVisibility()==View.VISIBLE){referencePanel.setVisibility(View.GONE);referenceToken++;auto.setText("Auto off");}
@@ -166,7 +166,7 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
             if(store.tracked>0){prompt=true;
                 new AlertDialog.Builder(this).setTitle("Continue this project?")
                 .setMessage("Your "+shownCount+" saved views are safe. A new tracking pass starts in a separate coordinate system. Before reconstruction, select which separate pass to use. Photos from unrelated tracking origins cannot be joined automatically.")
-                .setPositiveButton(shownCount>=minimum()?"Use saved views":"Keep saved draft",(d,v)->{prompt=false;if(shownCount>=minimum())finishCapture();else finish();})
+                .setPositiveButton(canFinish()?"Use saved views":"Keep saved draft",(d,v)->{prompt=false;if(canFinish())finishCapture();else finish();})
                 .setNegativeButton("New pass",(d,v)->{prompt=false;begin();})
                 .setOnCancelListener(d->{prompt=false;finish();}).show();return;}
         }
@@ -319,11 +319,10 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
     private void finishCapture(){
         flow.stop();styleAuto();
         if(flow.busy()){warning("Wait for this view to finish saving.");return;}
-        int minimum=minimum();if(shownCount<minimum){
-            warning("At least "+minimum+" views are needed. Take "+(minimum-shownCount)+" more.");return;}
-        if(shownCount<(object?18:22)){
-            prompt=true;new AlertDialog.Builder(this).setTitle("Finish with "+shownCount+" views?")
-                .setMessage("More overlapping views usually recover more detail. You can continue now, or review this pass as it is.")
+        if(!canFinish()){warning(store.admission().next());return;}
+        int eligible=store.admission().eligible;if(eligible<(object?18:22)){
+            prompt=true;new AlertDialog.Builder(this).setTitle("Finish with "+eligible+(eligible==shownCount?" views?":" eligible views?"))
+                .setMessage("More overlapping views usually recover more detail. You can keep capturing or return to review the available source options.")
                 .setPositiveButton("Finish pass",(d,v)->{prompt=false;accept();}).setNegativeButton("Keep capturing",(d,v)->{prompt=false;begin();})
                 .setOnCancelListener(d->{prompt=false;begin();}).show();return;}
         accept();

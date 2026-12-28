@@ -8,3 +8,5 @@
 6. Upload the reviewed source commit and release assets. The static website lives in `site/`; deploy only that directory. Test the public custom domain, image/video media and download links. Do not upload `.env` files, signing material, captured private photographs or local QA datasets.
 
 An optional read-only [GitHub Actions workflow template](ci/android.yml) builds a debug app without the release signing key. To enable it, copy it to .github/workflows/android.yml using a GitHub credential authorized for workflow changes. Official release signing happens locally and only with the appropriate owner's key.
+
+`./scripts/verify-release.sh path/PhotoRender-vX.Y.Z-arm64.apk` (or `-universal.apk`) additionally enforces the published PhotoRender certificate fingerprint and exact ABI set. To verify a separately signed development build, supply its independently known `PHOTORENDER_CERT_SHA256`; for a nonstandard file name also provide `PHOTORENDER_EXPECT_ABIS` (`arm64-v8a` or `arm64-v8a,x86_64`). Do not treat a valid signature from an unknown key as proof of official origin.

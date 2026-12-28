@@ -11,10 +11,16 @@ import java.nio.*;
 import java.nio.file.*;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.Set;
 
 /** A JSON sidecar is the frame commit marker. Incomplete writes never become inputs. */
 final class CaptureFiles {
-    final File scan, frames; int maxIndex=0, count=0, tracked=0, depthFrames=0;
+    final File scan, frames; int maxIndex=0, count=0, tracked=0;
+    private final Set<String> exclusions;
+    private final FrameSources eligible;
+    private volatile CaptureAdmission admission;
+    CaptureAdmission admission(){return admission;}
+
     private static final class Ref {final int index,rotation;final File file;Ref(int i,int r,File f){index=i;rotation=r;file=f;}}
     private volatile Ref reference;
     android.graphics.Bitmap referenceImage(){
@@ -38,6 +44,9 @@ final class CaptureFiles {
         frames=new File(scan,"frames").getCanonicalFile();
         if(!scan.equals(frames.getParentFile())||(!frames.isDirectory()&&!frames.mkdir()))
             throw new IOException("Cannot open the local capture folder.");
+        exclusions=ProjectStore.exclusions(ProjectStore.read(scan));
+        eligible=ProjectStore.inventory(SelectedFrames.active(ProjectStore.frames(scan),exclusions));
+        admission=new CaptureAdmission(eligible);
         File[] files=frames.listFiles();if(files==null)throw new IOException("Cannot read the local capture folder.");
         for(File f:files){
             String name=f.getName();
@@ -49,7 +58,7 @@ final class CaptureFiles {
             String stem=name.substring(0,name.indexOf('.'));
             if(!new File(frames,stem+".jpg").isFile()||f.length()>3_000_000)continue;
             try{JSONObject m=new JSONObject(new String(Files.readAllBytes(f.toPath()),java.nio.charset.StandardCharsets.UTF_8));
-                count++; if(m.has("pose"))tracked++;if(m.has("depthFile"))depthFrames++;
+                count++; if(m.has("pose"))tracked++;
                 int i=Integer.parseInt(stem);if(reference==null||i>reference.index)
                     reference=new Ref(i,m.optInt("displayRotationDegrees",0),new File(frames,stem+".jpg"));
             }catch(Exception ignored){}
@@ -98,7 +107,12 @@ final class CaptureFiles {
             if(s.depth!=null)Files.move(dtmp.toPath(),dep.toPath(),StandardCopyOption.ATOMIC_MOVE);
             if(s.confidence!=null)Files.move(ctmp.toPath(),conf.toPath(),StandardCopyOption.ATOMIC_MOVE);
             Files.move(mtmp.toPath(),meta.toPath(),StandardCopyOption.ATOMIC_MOVE);
-            committed=true;reference=new Ref(maxIndex,s.rotation,jpg);count++;if(s.pose!=null)tracked++;if(s.depth!=null)depthFrames++;
+            committed=true;reference=new Ref(maxIndex,s.rotation,jpg);count++;if(s.pose!=null)tracked++;
+            // Reuse the exact project inventory validation for each committed, non-excluded frame.
+            if(SelectedFrames.used(meta,exclusions)){
+                FrameSources added=ProjectStore.inventory(new File[]{meta});
+                admission=CaptureAdmission.append(eligible,added);
+            }
             return count;
         }finally{
             jtmp.delete();dtmp.delete();ctmp.delete();mtmp.delete();if(!committed){jpg.delete();dep.delete();conf.delete();}

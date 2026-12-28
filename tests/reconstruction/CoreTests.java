@@ -166,6 +166,73 @@ public final class CoreTests {
         "overlapping smooth-only estimation remains renderable");
   }
 
+  static View witnessCamera(String id, double x) {
+    View v = new View(id, 101, 101, new int[101 * 101], new double[] {50, 50, 50, 50});
+    v.r = new double[] {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    v.c = new double[] {x, 0, 0};
+    v.metric = true;
+    return v;
+  }
+
+  static void point(View v, int x, int support) {
+    int i = 50 * 101 + x;
+    v.z[i] = 1;
+    v.support[i] = (byte) support;
+  }
+
+  static int[] rejectedWitnessCase(boolean reorder) throws Exception {
+    View a = witnessCamera("a", 0), b = witnessCamera("b", .1498), c = witnessCamera("c", .2102);
+    point(a, 50, NEURAL);
+    point(b, 43, STEREO);
+    point(c, 39, STEREO);
+    // Exact counterexample: both preliminary stereo rays match the neural projection,
+    // but their own independently checked reprojected support is rejected.
+    for (View v : Arrays.asList(a, b, c))
+      for (int y = 15; y < 45; y++)
+        for (int x = 15; x < 80; x++) {
+          int i = y * 101 + x;
+          v.z[i] = 1;
+          v.support[i] = SENSOR;
+        }
+    int[] total = verify(reorder ? Arrays.asList(c, a, b) : Arrays.asList(a, b, c), () -> {});
+    expect(
+        a.support[50 * 101 + 50] == 0
+            && b.support[50 * 101 + 43] == 0
+            && c.support[50 * 101 + 39] == 0,
+        "pruned stereo witnesses cannot authorize neural geometry");
+    expect(total[NEURAL] == 0 && total[STEREO] == 0, "counts exclude every rejected sample");
+    return total;
+  }
+
+  static void verifiedWitnessPhases() throws Exception {
+    int[] normal = rejectedWitnessCase(false), permuted = rejectedWitnessCase(true);
+    expect(Arrays.equals(normal, permuted), "two-phase rejection is invariant to view ordering");
+    // Aligned integer pixels of distinct view cameras at +/- .1m make a real reciprocal
+    // stereo pair (Z axial). They remain valid even if no raw sensor data exists.
+    View b = witnessCamera("b", .10), c = witnessCamera("c", -.10);
+    for (View v : Arrays.asList(b, c)) {
+      Arrays.fill(v.z, 1);
+      Arrays.fill(v.support, (byte) STEREO);
+    }
+    int[] valid = verify(Arrays.asList(b, c), () -> {});
+    expect(
+        valid[STEREO] > 10000 && valid[SENSOR] == 0,
+        "reciprocal stereo observations remain valid without a raw sensor");
+    View a = witnessCamera("a", 0);
+    point(a, 50, NEURAL);
+    int i = 50 * 101 + 50;
+    int[] both = verify(Arrays.asList(c, a, b), () -> {});
+    expect(
+        a.support[i] == NEURAL && both[NEURAL] == 1,
+        "two distinct retained stereo witnesses still admit bounded neural depth");
+    a.support[i] = NEURAL;
+    Arrays.fill(c.support, (byte) SMOOTHED);
+    int[] mixed = verify(Arrays.asList(b, a, c), () -> {});
+    expect(
+        a.support[i] == 0 && mixed[NEURAL] == 0,
+        "one verified stereo ray and smoothed estimate are not independent corroboration");
+  }
+
   static void selection() throws Exception {
     LinkedHashMap<String, Integer> groups = new LinkedHashMap<>();
     groups.put("A", 2);
@@ -221,6 +288,7 @@ public final class CoreTests {
     surface();
     neural();
     provenance();
+    verifiedWitnessPhases();
     selection();
     expect(
         requiredPhotoViews(40) == 10 && requiredPhotoViews(27) == 7 && requiredPhotoViews(3) == 3,

@@ -25,7 +25,7 @@ for ctx,w,h in [('webgl',1440,900),('webgl',390,844),('webgl',320,640),('fallbac
   def pixels():time.sleep(.12);return hashlib.sha256(d.execute_script('return arguments[0].toDataURL()',el('#sample-canvas')).encode()).hexdigest()
   wait(lambda x:bool(el('#sample-status').text))
   assert not d.execute_script("return performance.getEntriesByType('resource').some(r=>/\\/photos(?:[-.]|\\/)/.test(r.name))")
-  b=el('[data-benchmark=photos]');b.send_keys(Keys.ENTER)
+  b=el('[data-benchmark=photos]');b.send_keys(Keys.ENTER);assert 'Painted vase · RGB only' in el('#sample-canvas').get_attribute('aria-label')
   wait(lambda x:bool(el('#sample-status').text));assert b.get_attribute('aria-pressed')=='true'
   assert el('#input-count').text=='36 RGB photos / 28 registered'
   assert el('#scale-row').is_displayed() and el('#scale-kind').text=='Relative units'
@@ -65,8 +65,8 @@ for ctx,w,h in [('webgl',1440,900),('webgl',390,844),('webgl',320,640),('fallbac
   assert el('#sample-input').is_displayed() and el('#sample-input').get_attribute('src').endswith('photos-input.webp')
   el('[data-sample=color]').click()
   assert not el('#sample-input').is_displayed()
-  d.execute_script('arguments[0].scrollIntoView({block:"center",behavior:"instant"})',el('.bench-row'));el('[data-benchmark=room]').click();wait(lambda c:bool(el('#sample-status').text));assert not el('#scale-row').is_displayed()
-  d.execute_script('arguments[0].scrollIntoView({block:"center",behavior:"instant"})',el('.bench-row'));el('[data-benchmark=pottery]').click();wait(lambda c:bool(el('#sample-status').text));assert not el('#scale-row').is_displayed()
+  d.execute_script('arguments[0].scrollIntoView({block:"center",behavior:"instant"})',el('.bench-row'));el('[data-benchmark=room]').click();wait(lambda c:bool(el('#sample-status').text));assert not el('#scale-row').is_displayed();assert 'Studio corner' in el('#sample-canvas').get_attribute('aria-label')
+  d.execute_script('arguments[0].scrollIntoView({block:"center",behavior:"instant"})',el('.bench-row'));el('[data-benchmark=pottery]').click();wait(lambda c:bool(el('#sample-status').text));assert not el('#scale-row').is_displayed();assert 'Painted earthenware' in el('#sample-canvas').get_attribute('aria-label')
   assert d.execute_script('return document.documentElement.scrollWidth <= innerWidth')
   errors=[a['message'] for a in d.get_log('browser') if a['level']=='SEVERE'];assert not errors,errors
   print(f'PASS {ctx} {w}: deferred RGB-only specimen, provenance/download, metadata, input, switching, viewport, keyboard and supported touch.',flush=True)
