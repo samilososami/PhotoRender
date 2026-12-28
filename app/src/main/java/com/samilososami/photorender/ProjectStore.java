@@ -12,6 +12,9 @@ import org.json.JSONObject;
 final class ProjectStore {
   static final String PROCESS = UUID.randomUUID().toString();
   static final String CHANGE = "com.samilososami.photorender.PROJECT_CHANGED";
+  private static final java.util.concurrent.ExecutorService SCRATCH_CLEANUP =
+      java.util.concurrent.Executors.newSingleThreadExecutor();
+  private static final Set<String> cleanupScheduled = new HashSet<>();
 
   static File root(Context c) throws IOException {
     File d = new File(c.getFilesDir(), "scans").getCanonicalFile();
@@ -163,25 +166,103 @@ final class ProjectStore {
         "Frame selection updated. Original photos are kept.");
   }
 
+  static final class FrameRecord {
+    final JSONObject data;
+    final boolean readable, tracked;
+    final String session;
+
+    FrameRecord(JSONObject data, boolean readable, boolean tracked) {
+      this.data = data;
+      this.readable = readable;
+      this.tracked = tracked;
+      session = tracked ? ReconSelection.sessionId(data.optString("sessionId", "legacy")) : null;
+    }
+  }
+
+  static FrameRecord frameRecord(File meta) {
+    try {
+      JSONObject j = Reconstruction.json(meta);
+      int w = j.getInt("width"), h = j.getInt("height");
+      if (w < 32 || h < 32) return new FrameRecord(j, false, false);
+      boolean tracked =
+          Reconstruction.rigid(Reconstruction.arr(j.optJSONArray("pose"), 16))
+              && Reconstruction.camera(Reconstruction.arr(j.optJSONArray("intrinsics"), 4), w, h);
+      return new FrameRecord(j, true, tracked);
+    } catch (Exception e) {
+      return new FrameRecord(null, false, false);
+    }
+  }
+
   static FrameSources inventory(File[] files) {
+    return inventory(files, Collections.emptySet());
+  }
+
+  static FrameSources inventory(File[] files, Set<String> excluded) {
     FrameSources report = new FrameSources();
-    for (File meta : files)
-      try {
-        JSONObject j = Reconstruction.json(meta);
-        int width = j.getInt("width"), height = j.getInt("height");
-        if (width < 32 || height < 32) {
-          report.unreadable++;
-          continue;
-        }
-        if (Reconstruction.rigid(Reconstruction.arr(j.optJSONArray("pose"), 16))
-            && Reconstruction.camera(
-                Reconstruction.arr(j.optJSONArray("intrinsics"), 4), width, height))
-          report.tracked(j.optString("sessionId", "legacy"));
-        else report.photo();
-      } catch (Exception e) {
-        report.unreadable++;
+    // File indices are append-only and define stable order independently of selected frames.
+    File[] ordered = files.clone();
+    Arrays.sort(
+        ordered,
+        Comparator.comparingLong(
+                (File f) -> {
+                  try {
+                    return Long.parseLong(SelectedFrames.stem(f.getName()));
+                  } catch (NumberFormatException e) {
+                    return Long.MAX_VALUE;
+                  }
+                })
+            .thenComparing(File::getName));
+    for (File meta : ordered) {
+      boolean included = SelectedFrames.used(meta, excluded);
+      FrameRecord record = frameRecord(meta);
+      if (!record.readable) {
+        report.invalid(included);
+        continue;
       }
+      if (record.tracked)
+        report.tracked(record.session, SelectedFrames.stem(meta.getName()), included);
+      else report.photo(included);
+    }
     return report;
+  }
+
+  static void cleanupRecoveredScratch(File d) {
+    String path = d.getPath();
+    synchronized (ProjectStore.class) {
+      if (!new File(d, ".render-work").exists() && RenderFiles.detachedScratch(d).isEmpty()) return;
+      if (!cleanupScheduled.add(path)) return;
+    }
+    SCRATCH_CLEANUP.execute(
+        () -> {
+          try {
+            List<File> garbage;
+            synchronized (ProjectStore.class) {
+              // Queue admission and this atomic detach cannot race. Never wait for recursive
+              // deletion on UI.
+              JSONObject j = read(d);
+              String state = j.optString("status");
+              if (d.equals(ReconstructionService.current)
+                  || state.equals("queued")
+                  || state.equals("rendering")) return;
+              RenderFiles.detachScratch(d, true);
+              garbage = RenderFiles.detachedScratch(d);
+            }
+            // A new render can use its own new .render-work now. Detached directories are never
+            // render inputs.
+            for (File trash : garbage)
+              try {
+                erase(trash);
+              } catch (IOException e) {
+                android.util.Log.w("PhotoRender", "Scratch cleanup deferred", e);
+              }
+          } catch (Exception e) {
+            android.util.Log.w("PhotoRender", "Scratch recovery cleanup deferred", e);
+          } finally {
+            synchronized (ProjectStore.class) {
+              cleanupScheduled.remove(path);
+            }
+          }
+        });
   }
 
   static boolean hasModel(File d) {

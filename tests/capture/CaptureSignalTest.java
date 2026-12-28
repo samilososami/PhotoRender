@@ -52,6 +52,32 @@ public class CaptureSignalTest {
         verify(first.difference(first)==0,"duplicate detection");verify(neighbor.difference(first)>10,"changed image signal");
         verify(neighbor.shared(first)>=15,"translated texture shares distinctive features");
         byte[] other=new byte[tex.length];rand.nextBytes(other);verify(signal(other,w,h).shared(first)<3,"unrelated views not labeled overlapping");
+        verify(CaptureSignal.manualReference(null,1,false,true),"legacy native photo can seed");
+        verify(CaptureSignal.manualReference("camera-photo",1,false,true),"explicit native photo can seed");
+        verify(!CaptureSignal.manualReference("import",1,false,true),"imported camera modes do not seed");
+        verify(!CaptureSignal.manualReference("camera-tracked",1,true,true),"AR views do not seed photo guide");
+        verify(!CaptureSignal.manualReference(null,0,false,true),"missing timestamp is not verified native capture");
+        verify(!CaptureSignal.manualReference("camera-photo",1,false,false),"excluded prior image does not seed");
+        verify(CaptureSignal.compatibleReference(true,640,480,90,640,480,90),"same native dimensions and orientation");
+        verify(!CaptureSignal.compatibleReference(true,640,480,90,480,640,90),"different native dimensions skip");
+        verify(!CaptureSignal.compatibleReference(true,640,480,90,640,480,0),"different display/sensor orientation skip");
+        verify(!CaptureSignal.compatibleReference(false,640,480,90,640,480,90),"different capture source skips");
+        verify(CaptureSignal.sameCamera("0","0"),"same logical camera matches");
+        verify(!CaptureSignal.sameCamera("0","2"),"changed logical camera skips reference");
+        verify(!CaptureSignal.sameCamera("0",""),"unknown current camera skips known stored camera");
+        verify(CaptureSignal.sameCamera("", "0"),"legacy camera identity unknown; other native compatibility still required");
+        int[] jpeg=new int[CaptureSignal.SW*CaptureSignal.SH];
+        for(int i=0;i<jpeg.length;i++){
+            int y0=first.thumbnail[i]&255,expanded=(int)Math.round((y0-16)*255.0/219.0);
+            jpeg[i]=0xff000000|(expanded<<16)|(expanded<<8)|expanded;
+        }
+        CaptureSignal resumed=CaptureSignal.rgbReference(jpeg);
+        verify(Double.isNaN(resumed.edge),"decoded reference never masquerades as native blur score");
+        verify(first.nearReference(resumed),"same view matches despite limited/full-range conversion");
+        verify(!neighbor.nearReference(resumed),"translated camera view not rejected as duplicate");
+        verify(!signal(other,w,h).nearReference(resumed),"unrelated view not rejected as duplicate");
+        java.util.Arrays.fill(jpeg,0xff808080);
+        verify(!first.nearReference(CaptureSignal.rgbReference(jpeg)),"untextured reference cannot prove duplicate");
         System.out.println("PASS: "+n+" signal, geometry and depth assertions");
     }
 }

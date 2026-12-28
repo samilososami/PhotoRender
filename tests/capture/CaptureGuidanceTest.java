@@ -19,6 +19,16 @@ public class CaptureGuidanceTest {
         expect(CaptureGuidance.severe(2.2,8.0),"major sharpness drop blocks auto");
         expect(!CaptureGuidance.severe(4.0,Double.NaN),"mild softness permits auto without suppressing movement guidance");
         expect(!CaptureGuidance.severe(2.2,2.4),"stable naturally low detail is not falsely marked sudden blur");
+        var resume=CaptureGuidance.choose(true,false,true,false,true,false,Float.NaN,0,-1,false,false,true,false,true);
+        expect(resume.title.equals("Continue your capture")&&resume.detail.contains("Last view")&&!resume.detail.contains("first"),"ordinary resumed draft gives next view, not first capture");
+        var roomResume=CaptureGuidance.choose(false,false,true,false,true,false,Float.NaN,0,-1,false,false,false,false,true);
+        expect(roomResume.title.equals("Continue your capture")&&roomResume.detail.contains("corner"),"room resume uses corner guidance");
+        var resumeDup=CaptureGuidance.choose(true,false,true,true,true,false,Float.NaN,0,9,false,false,true,false,true);
+        expect(resumeDup.title.equals("Move to a new viewpoint"),"resume near duplicate prompts movement");
+        var resumeOverlap=CaptureGuidance.choose(true,false,true,false,true,false,Float.NaN,0,6,false,false,false,false,true);
+        expect(resumeOverlap.title.equals("Shared detail found"),"compatible saved image overlap drives cue");
+        var newTrack=CaptureGuidance.choose(true,true,true,false,true,false,Float.NaN,0,-1,false,false,false,false,true);
+        expect(newTrack.title.equals("Center your subject"),"new AR epoch does not borrow old photo resume");
         var a=new CaptureGuidance.Announcer();
         expect(a.tracking("TRACKING / RGB","ready",0)==null,"no repeated initial pose announcement");
         expect(a.tracking("SEARCHING","Lost tracking",200)==null,"wait for stable failure");

@@ -2,6 +2,7 @@ package com.samilososami.photorender;
 
 import java.io.*;
 import java.nio.file.*;
+import java.util.*;
 
 /**
  * Crash-recoverable multi-file publication. project.json is the commit record, written last by the
@@ -52,6 +53,9 @@ final class RenderFiles {
         marker = new File(tmp, "publishing");
     if (!marker.exists()) return;
     if (!committed) {
+      if (!backup.isDirectory())
+        throw new IOException(
+            "Previous model recovery is incomplete; scratch files were retained.");
       for (String n : OUTPUTS) {
         File prev = new File(backup, n), out = new File(dest, n);
         if (prev.exists()) {
@@ -68,6 +72,28 @@ final class RenderFiles {
       }
     }
     Files.deleteIfExists(marker.toPath());
+  }
+
+  /** Detach only a resolved, inactive workspace. Caller holds the project admission lock. */
+  static synchronized File detachScratch(File dest, boolean inactive) throws IOException {
+    if (!inactive) return null;
+    File work = new File(dest, ".render-work");
+    if (!work.isDirectory()
+        || Files.isSymbolicLink(work.toPath())
+        || Files.exists(new File(work, "publishing").toPath(), LinkOption.NOFOLLOW_LINKS))
+      return null;
+    File trash = new File(dest, ".render-trash-" + UUID.randomUUID());
+    Files.move(work.toPath(), trash.toPath(), StandardCopyOption.ATOMIC_MOVE);
+    return trash;
+  }
+
+  static List<File> detachedScratch(File dest) {
+    File[] files =
+        dest.listFiles(
+            (d, name) ->
+                name.matches(
+                    "\\.render-trash-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"));
+    return files == null ? Collections.emptyList() : Arrays.asList(files);
   }
 
   private RenderFiles() {}

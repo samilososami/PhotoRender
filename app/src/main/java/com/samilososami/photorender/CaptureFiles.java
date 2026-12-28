@@ -21,7 +21,10 @@ final class CaptureFiles {
     private volatile CaptureAdmission admission;
     CaptureAdmission admission(){return admission;}
 
-    private static final class Ref {final int index,rotation;final File file;Ref(int i,int r,File f){index=i;rotation=r;file=f;}}
+    private static final class Ref {
+        final int index,rotation,w,h;final File file;final boolean manual;final String cameraId;
+        Ref(int i,int r,File f,int width,int height,boolean compatible,String camera){index=i;rotation=r;file=f;w=width;h=height;manual=compatible;cameraId=camera;}
+    }
     private volatile Ref reference;
     android.graphics.Bitmap referenceImage(){
         Ref ref=reference;if(ref==null)return null;
@@ -29,12 +32,37 @@ final class CaptureFiles {
         o.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeFile(ref.file.getPath(),o);
         o.inJustDecodeBounds=false;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>420)o.inSampleSize*=2;
         android.graphics.Bitmap bitmap=android.graphics.BitmapFactory.decodeFile(ref.file.getPath(),o);
-        if(bitmap!=null&&ref.rotation!=0){
+        if(bitmap!=null&&ref.rotation>0&&ref.rotation%90==0){
             android.graphics.Matrix m=new android.graphics.Matrix();m.postRotate(ref.rotation);
             android.graphics.Bitmap rotated=android.graphics.Bitmap.createBitmap(bitmap,0,0,bitmap.getWidth(),bitmap.getHeight(),m,true);
             if(rotated!=bitmap)bitmap.recycle();return rotated;
         }
         return bitmap;
+    }
+    /** Compare only the last native manual-camera JPEG, not imports or AR camera modes.
+     * Called on the camera analysis worker, and decoded at most once per source. */
+    CaptureSignal photoReference(int w,int h,int rotation,String cameraId){
+        Ref ref=reference;
+        if(ref==null||!CaptureSignal.compatibleReference(ref.manual,ref.w,ref.h,ref.rotation,w,h,rotation)||!CaptureSignal.sameCamera(ref.cameraId,cameraId))return null;
+        if((long)w*h>4_000_000L)return null; // bounded allocation; visual reference still works
+        android.graphics.Bitmap bitmap=null;
+        try{
+            android.graphics.BitmapFactory.Options options=new android.graphics.BitmapFactory.Options();
+            options.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeFile(ref.file.getPath(),options);
+            if(options.outWidth!=w||options.outHeight!=h)return null;
+            options.inJustDecodeBounds=false;
+            bitmap=android.graphics.BitmapFactory.decodeFile(ref.file.getPath(),options);
+            if(bitmap==null||bitmap.getWidth()!=w||bitmap.getHeight()!=h)return null;
+            int[] rgb=new int[CaptureSignal.SW*CaptureSignal.SH];int i=0;
+            int step=Math.max(1,Math.min(w,h)/420);
+            for(int y=0;y<CaptureSignal.SH;y++)for(int x=0;x<CaptureSignal.SW;x++){
+                int xx=Math.min(w-1-step,Math.max(step,(int)((x+.5)*w/CaptureSignal.SW)));
+                int yy=Math.min(h-1-step,Math.max(step,(int)((y+.5)*h/CaptureSignal.SH)));
+                rgb[i++]=bitmap.getPixel(xx,yy);
+            }
+            return CaptureSignal.rgbReference(rgb);
+        }catch(Exception|OutOfMemoryError ignored){return null;}
+        finally{if(bitmap!=null)bitmap.recycle();}
     }
     CaptureFiles(Context context,String path) throws Exception{
         if(path==null)throw new IOException("Missing project.");
@@ -60,14 +88,17 @@ final class CaptureFiles {
             try{JSONObject m=new JSONObject(new String(Files.readAllBytes(f.toPath()),java.nio.charset.StandardCharsets.UTF_8));
                 count++; if(m.has("pose"))tracked++;
                 int i=Integer.parseInt(stem);if(reference==null||i>reference.index)
-                    reference=new Ref(i,m.optInt("displayRotationDegrees",0),new File(frames,stem+".jpg"));
+                    reference=new Ref(i,m.optInt("displayRotationDegrees",-1),new File(frames,stem+".jpg"),
+                        m.optInt("width",0),m.optInt("height",0),
+                        CaptureSignal.manualReference(m.has("source")?m.optString("source"):null,m.optLong("sensorTimestampNs",0),
+                            m.has("pose")||m.has("sessionId")||m.has("depthFile"),SelectedFrames.used(f,exclusions)),m.optString("cameraId",""));
             }catch(Exception ignored){}
         }
     }
     static final class Sample{
         int w,h,dw,dh,rotation; long timestamp,depthTimestamp;
         byte[] nv21,depth,confidence; float[] k,dk,pose,target,points;
-        String sessionId,depthSource; CaptureSignal signal;
+        String sessionId,depthSource,cameraId; CaptureSignal signal;
     }
     private static JSONArray arr(float[] values)throws Exception{
         JSONArray a=new JSONArray();for(float f:values)a.put((double)f);return a;
@@ -88,7 +119,8 @@ final class CaptureFiles {
                     throw new IOException("Cannot encode this camera frame.");
             }
             JSONObject j=new JSONObject().put("width",s.w).put("height",s.h)
-                .put("sensorTimestampNs",s.timestamp).put("displayRotationDegrees",s.rotation);
+                .put("sensorTimestampNs",s.timestamp).put("displayRotationDegrees",s.rotation).put("source",s.pose==null?"camera-photo":"camera-tracked");
+            if(s.cameraId!=null&&!s.cameraId.isEmpty())j.put("cameraId",s.cameraId);
             if(s.k!=null)j.put("intrinsics",arr(s.k));
             if(s.pose!=null){j.put("pose",arr(s.pose)).put("sessionId",s.sessionId);}
             if(s.target!=null)j.put("target",arr(s.target));
@@ -107,7 +139,7 @@ final class CaptureFiles {
             if(s.depth!=null)Files.move(dtmp.toPath(),dep.toPath(),StandardCopyOption.ATOMIC_MOVE);
             if(s.confidence!=null)Files.move(ctmp.toPath(),conf.toPath(),StandardCopyOption.ATOMIC_MOVE);
             Files.move(mtmp.toPath(),meta.toPath(),StandardCopyOption.ATOMIC_MOVE);
-            committed=true;reference=new Ref(maxIndex,s.rotation,jpg);count++;if(s.pose!=null)tracked++;
+            committed=true;reference=new Ref(maxIndex,s.rotation,jpg,s.w,s.h,s.pose==null&&SelectedFrames.used(meta,exclusions),s.cameraId);count++;if(s.pose!=null)tracked++;
             // Reuse the exact project inventory validation for each committed, non-excluded frame.
             if(SelectedFrames.used(meta,exclusions)){
                 FrameSources added=ProjectStore.inventory(new File[]{meta});

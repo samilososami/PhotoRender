@@ -233,6 +233,35 @@ public final class CoreTests {
         "one verified stereo ray and smoothed estimate are not independent corroboration");
   }
 
+  static View closeAnglePlane(String id, double x, double y) {
+    View v = new View(id, 101, 101, new int[101 * 101], new double[] {100, 100, 50, 50});
+    v.r = new double[] {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    v.c = new double[] {x, y, 0};
+    v.metric = true;
+    Arrays.fill(v.z, 1);
+    Arrays.fill(v.support, (byte) SENSOR);
+    return v;
+  }
+
+  static void allWitnessPairs() throws Exception {
+    View a = closeAnglePlane("neural", 0, 0),
+        middle = closeAnglePlane("middle", .12, 0),
+        lower = closeAnglePlane("lower", .12, -.006),
+        upper = closeAnglePlane("upper", .12, .006);
+    double[] point = {0, 0, 1};
+    expect(distinctWitness(lower, upper, point)
+            && !distinctWitness(middle, lower, point)
+            && !distinctWitness(middle, upper, point),
+        "outer rays qualify but central ray is too close to either");
+    int i = 50 * a.w + 50;
+    a.support[i] = NEURAL;
+    expect(verify(Arrays.asList(a, lower, upper), () -> {})[NEURAL] == 1,
+        "outer separated measured pair accepts the neural point");
+    a.support[i] = NEURAL;
+    expect(verify(Arrays.asList(a, middle, lower, upper), () -> {})[NEURAL] == 1,
+        "adding a closer agreeing central witness cannot invalidate a separated pair");
+  }
+
   static int[] orphanClosure(int passBudget, boolean pureStereo, boolean reorder) throws Exception {
     View a = witnessCamera("a", 0),
         b = witnessCamera("b", .1498),
@@ -345,6 +374,7 @@ public final class CoreTests {
     provenance();
     verifiedWitnessPhases();
     orphanClosureTests();
+    allWitnessPairs();
     selection();
     expect(
         requiredPhotoViews(40) == 10 && requiredPhotoViews(27) == 7 && requiredPhotoViews(3) == 3,

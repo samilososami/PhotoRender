@@ -190,6 +190,7 @@ final class ReconScene {
   private static final class Evidence {
     int agree, free, independentAgree;
     boolean distinct;
+    final View[] agreeingWitnesses = new View[8];
     View witness;
     int witnessIndex;
 
@@ -200,7 +201,7 @@ final class ReconScene {
       witnessIndex = -1;
       boolean inferred = a.support[i] == NEURAL;
       a.world(i % a.w, i / a.w, a.z[i], xyz);
-      View firstWitness = null;
+      int witnessCount = 0;
       for (View b : near) {
         b.project(xyz, uv);
         if (!(uv[2] > 0)) continue;
@@ -222,8 +223,17 @@ final class ReconScene {
           if (independent(b.support[j])) {
             independentAgree++;
             if (inferred) {
-              if (firstWitness == null) firstWitness = b;
-              else if (distinctWitness(firstWitness, b, xyz)) distinct = true;
+              // A middle-ranked witness can be close to both ends of a valid separated pair.
+              // Test all retained independently agreeing pairs in the bounded neighbour set.
+              if (!distinct) {
+                for (int w = 0; w < witnessCount; w++)
+                  if (distinctWitness(agreeingWitnesses[w], b, xyz)) {
+                    distinct = true;
+                    break;
+                  }
+                if (witnessCount < agreeingWitnesses.length)
+                  agreeingWitnesses[witnessCount++] = b;
+              }
             }
           }
         } else if (diff > tol * 1.6) free++;

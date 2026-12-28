@@ -447,6 +447,7 @@ public class MainActivity extends Activity {
             "draft");
       }
       j = ProjectStore.read(dir);
+      ProjectStore.cleanupRecoveredScratch(dir);
     }
     return j;
   }
@@ -666,8 +667,7 @@ public class MainActivity extends Activity {
 
   private int angle(File meta) {
     try {
-      JSONObject j =
-          new JSONObject(new String(Files.readAllBytes(meta.toPath()), StandardCharsets.UTF_8));
+      JSONObject j = Reconstruction.json(meta);
       int n = j.optInt("displayRotationDegrees", 0);
       return n == 90 || n == 180 || n == 270 ? n : 0;
     } catch (Exception e) {
@@ -693,8 +693,9 @@ public class MainActivity extends Activity {
     frameIndex = Math.max(0, Math.min(frameIndex, frames.length - 1));
     File meta = frames[frameIndex],
         rgb = new File(meta.getParentFile(), meta.getName().replace(".json", ".jpg"));
-    JSONObject j =
-        new JSONObject(new String(Files.readAllBytes(meta.toPath()), StandardCharsets.UTF_8));
+    ProjectStore.FrameRecord record = ProjectStore.frameRecord(meta);
+    JSONObject j = record.data, project = ProjectStore.read(scan);
+    Set<String> exclusions = ProjectStore.exclusions(project);
     header("Project", () -> go(PROJECT));
     space(body, 19);
     section(
@@ -769,31 +770,50 @@ public class MainActivity extends Activity {
     line(body);
     space(body, 12);
     String geometric =
-        j.has("depthFile") && j.has("pose")
-            ? "Tracked camera + depth"
-            : j.has("pose") ? "Tracked camera pose" : "Photo only · no measured pose";
-    body.addView(text(geometric, 18, WHITE, heavy));
+        !record.readable
+            ? "Unreadable frame metadata"
+            : record.tracked
+                ? (j.has("depthFile") ? "Tracked camera + depth" : "Tracked camera pose")
+                : (j.has("pose")
+                    ? "Photo only · recorded tracking unusable"
+                    : "Photo only · no measured pose");
+    body.addView(text(geometric, 18, record.readable ? WHITE : ALERT, heavy));
     space(body, 6);
-    desc(
-        body,
-        j.optInt("width")
-            + " × "
-            + j.optInt("height")
-            + " source pixels"
-            + (j.has("depthWidth")
-                ? "  ·  "
-                    + j.optInt("depthWidth")
-                    + " × "
-                    + j.optInt("depthHeight")
-                    + " depth samples"
-                : ""));
+    if (record.readable) {
+      if (record.tracked) {
+        FrameSources sources = inventoryFor(frames, exclusions);
+        FrameSources.Pass pass = sources == null ? null : sources.pass(record.session);
+        desc(body, pass == null ? "Checking tracking pass…" : pass.identity());
+        space(body, 4);
+      }
+      desc(
+          body,
+          j.optInt("width")
+              + " × "
+              + j.optInt("height")
+              + " source pixels"
+              + (j.has("depthWidth")
+                  ? "  ·  "
+                      + j.optInt("depthWidth")
+                      + " × "
+                      + j.optInt("depthHeight")
+                      + " depth samples"
+                  : ""));
+    } else
+      desc(
+          body,
+          "The source JPEG is still saved. Its unreadable record is ignored for reconstruction;"
+              + " view other frames or change this frame's selection below.");
     String id = SelectedFrames.stem(meta.getName());
-    JSONObject project = ProjectStore.read(scan);
-    boolean included = !ProjectStore.exclusions(project).contains(id);
+    boolean included = !exclusions.contains(id);
     space(body, 19);
     line(body);
     space(body, 13);
-    body.addView(label(included ? "INCLUDED IN NEXT MODEL" : "EXCLUDED FROM NEXT MODEL"));
+    body.addView(
+        label(
+            !included
+                ? "EXCLUDED FROM NEXT MODEL"
+                : record.readable ? "INCLUDED IN NEXT MODEL" : "SELECTED · UNREADABLE RECORD"));
     space(body, 8);
     if (!isBusy(project)) {
       TextView toggle =
@@ -1117,7 +1137,7 @@ public class MainActivity extends Activity {
     }
     space(body, 15);
     if (!busy && selected.length > 0) {
-      FrameSources sources = inventoryFor(selected);
+      FrameSources sources = inventoryFor(frames, ProjectStore.exclusions(j));
       if (sources == null) desc(body, "Checking source frame records…");
       else sourceSummary(sources);
       space(body, 12);
@@ -1199,7 +1219,10 @@ public class MainActivity extends Activity {
         space(body, 10);
       }
       if (modelNotes != null && modelNotes.length() > 0) showModelNotes(modelNotes);
-      FrameSources sources = selected.length > 0 ? inventoryFor(selected) : new FrameSources();
+      FrameSources sources =
+          selected.length > 0
+              ? inventoryFor(frames, ProjectStore.exclusions(j))
+              : new FrameSources();
       if (sources != null && sources.possible()) {
         body.addView(
             call(
@@ -1243,7 +1266,7 @@ public class MainActivity extends Activity {
     body.addView(plain("Read the capture field guide", this::openGuide), lp(-1, -2));
   }
 
-  private FrameSources inventoryFor(File[] files) {
+  private FrameSources inventoryFor(File[] files, Set<String> excluded) {
     if (files.length == 0) return new FrameSources();
     StringBuilder key = new StringBuilder(scan.getPath());
     for (File f : files)
@@ -1253,6 +1276,7 @@ public class MainActivity extends Activity {
           .append(f.length())
           .append(':')
           .append(f.lastModified());
+    for (String id : new TreeSet<>(excluded)) key.append("/excluded:").append(id);
     String k = key.toString();
     if (k.equals(inventoryKey)) return inventory;
     if (!k.equals(pendingInventoryKey)) {
@@ -1260,14 +1284,14 @@ public class MainActivity extends Activity {
       File d = scan;
       INVENTORY.execute(
           () -> {
-            FrameSources result = ProjectStore.inventory(files);
+            FrameSources result = ProjectStore.inventory(files, excluded);
             runOnUiThread(
                 () -> {
                   if (!k.equals(pendingInventoryKey) || isDestroyed() || isFinishing()) return;
                   inventoryKey = k;
                   inventory = result;
                   pendingInventoryKey = "";
-                  if (resumed && page == PROJECT && d.equals(scan)) draw(true);
+                  if (resumed && (page == PROJECT || page == FRAMES) && d.equals(scan)) draw(true);
                 });
           });
     }
@@ -1434,9 +1458,7 @@ public class MainActivity extends Activity {
         alert("One reconstruction at a time", "Finish or cancel the current reconstruction first.");
         return;
       }
-      FrameSources sources =
-          inventoryFor(
-              SelectedFrames.active(ProjectStore.frames(scan), ProjectStore.exclusions(j)));
+      FrameSources sources = inventoryFor(ProjectStore.frames(scan), ProjectStore.exclusions(j));
       if (sources == null) {
         alert("Checking source views", "Wait a moment while the frame records are checked.");
         return;
@@ -1490,9 +1512,15 @@ public class MainActivity extends Activity {
               + ", "
               + choice.count
               + " views, "
-              + (photo ? "relative scale, experimental" : "estimated metric scale"));
+              + (photo
+                  ? "relative scale, experimental"
+                  : "estimated metric scale, starts frame " + choice.firstFrame));
       option.addView(text(title, 18, WHITE, heavy));
       space(option, 5);
+      if (!photo) {
+        option.addView(mono("STARTS FRAME " + choice.firstFrame));
+        space(option, 4);
+      }
       desc(
           option,
           choice.count
@@ -1549,10 +1577,11 @@ public class MainActivity extends Activity {
         alert("One reconstruction at a time", "Finish or cancel the current reconstruction first.");
         return;
       }
-      File[] active = SelectedFrames.active(ProjectStore.frames(scan), ProjectStore.exclusions(j));
+      File[] full = ProjectStore.frames(scan);
+      Set<String> excluded = ProjectStore.exclusions(j);
       // Permission UI can recreate the Activity. Re-read the specific project before queuing.
-      FrameSources sources = inventoryFor(active);
-      if (sources == null) sources = ProjectStore.inventory(active);
+      FrameSources sources = inventoryFor(full, excluded);
+      if (sources == null) sources = ProjectStore.inventory(full, excluded);
       if (!sources.allowed(source)) {
         alert("Source selection changed", "Choose the reconstruction source again.");
         draw(true);

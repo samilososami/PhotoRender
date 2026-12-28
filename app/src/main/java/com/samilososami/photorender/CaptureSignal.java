@@ -26,6 +26,52 @@ final class CaptureSignal {
         }
         brightness=sum/(SW*SH); edge=grad/(SW*SH); clipped=(double)clips/(SW*SH);
     }
+    /** A decoded JPEG thumbnail has no reliable native high-frequency edge score. */
+    private CaptureSignal(byte[] y){
+        if(y.length!=SW*SH)throw new IllegalArgumentException("Invalid reference sample");
+        thumbnail=y.clone();double sum=0;int clips=0;
+        for(byte v:thumbnail){int n=v&255;sum+=n;if(n<=22||n>=237)clips++;}
+        brightness=sum/thumbnail.length;edge=Double.NaN;clipped=(double)clips/thumbnail.length;
+    }
+    static CaptureSignal rgbReference(int[] argb){
+        if(argb.length!=SW*SH)throw new IllegalArgumentException("Invalid RGB reference");
+        byte[] luma=new byte[argb.length];
+        for(int i=0;i<argb.length;i++){
+            int p=argb[i],r=(p>>16)&255,g=(p>>8)&255,b=p&255;
+            luma[i]=(byte)Math.round(.299*r+.587*g+.114*b);
+        }
+        return new CaptureSignal(luma);
+    }
+    static boolean manualReference(String source,long sensorTimestamp,boolean hasTrackingOrDepth,boolean included){
+        // Legacy camera captures lack a source tag but have a sensor timestamp, unlike photo imports.
+        return included&&sensorTimestamp>0&&!hasTrackingOrDepth&&(source==null||"camera-photo".equals(source));
+    }
+    static boolean compatibleReference(boolean manualCamera,int oldW,int oldH,int oldRotation,int w,int h,int rotation){
+        return manualCamera&&oldW==w&&oldH==h&&oldRotation==rotation&&w>=32&&h>=32;
+    }
+    static boolean sameCamera(String stored,String live){
+        // Old manual-only metadata had no camera identifier. Mode, native dimensions,
+        // orientation and tight visual agreement still gate this conservative comparison.
+        return stored==null||stored.isEmpty()||stored.equals(live);
+    }
+    /** JPEG luma may be full or video range, unlike the preview's Y plane.
+     * Fit only a small exposure/scale change, and reject a near-repeat only with
+     * enough texture and a tightly matching spatial pattern. Not a pose estimate. */
+    boolean nearReference(CaptureSignal prior){
+        if(prior==null)return false;
+        double xx=0,yy=0,xy=0;
+        for(int i=0;i<thumbnail.length;i++){
+            double a=(prior.thumbnail[i]&255)-prior.brightness,b=(thumbnail[i]&255)-brightness;
+            xx+=a*a;yy+=b*b;xy+=a*b;
+        }
+        int n=thumbnail.length;
+        if(xx/n<100||yy/n<100)return false;
+        double gain=xy/xx;
+        if(gain<.78||gain>1.28||xy/Math.sqrt(xx*yy)<.985)return false;
+        double error=0;
+        for(int i=0;i<n;i++)error+=Math.abs((thumbnail[i]&255)-brightness-gain*((prior.thumbnail[i]&255)-prior.brightness));
+        return error/n<3.6;
+    }
     boolean unusable(){ return brightness<27 || (clipped>.985 && edge<2.8); }
     boolean soft(){return edge<6.0;}
     double difference(CaptureSignal other){

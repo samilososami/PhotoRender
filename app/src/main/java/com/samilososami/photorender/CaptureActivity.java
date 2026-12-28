@@ -245,11 +245,12 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
                 .setNegativeButton("Leave capture",(d,v)->{prompt=false;finish();})
                 .setOnCancelListener(d->{prompt=false;finish();}).show();return;
         }
-        cameraLayer.removeAllViews();flow.beginSource();styleAuto();
+        cameraLayer.removeAllViews();int sourceEpoch=flow.beginSource();styleAuto();
         try{
-            photos=new CapturePhotos(this,this,flow,msg->main.post(()->{
+            photos=new CapturePhotos(this,this,flow,sourceEpoch,msg->main.post(()->{
                 if(terminal)return;flow.idle("CAMERA OFFLINE","Camera unavailable",msg,false);
             }));cameraLayer.addView(photos.view,fill());
+            if(store.count>0&&referencePanel.getVisibility()!=View.VISIBLE){referencePanel.setVisibility(View.VISIBLE);styleAuto();loadReference();}
             final CapturePhotos starting=photos;final long started=SystemClock.elapsedRealtime();
             main.postDelayed(()->{if(!terminal&&resumed&&photos==starting&&lastReady<started){
                 flow.idle("CAMERA OFFLINE","No camera frames yet","Close any other camera app, then tap Retry camera.",false);

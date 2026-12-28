@@ -30,9 +30,14 @@ public class PublicationTest {
       partialRollback();
       emptyRollback();
       noCheckpoint();
+      detachedComplete();
+      detachedInterrupted();
+      protectedScratch();
+      failedRestoreProtected();
       System.out.println(
-          "PASS 4/4: atomic publish, partial rollback, first-render rollback, reject missing"
-              + " checkpoint.");
+          "PASS 8/8: atomic publish, partial rollback, first-render rollback, missing checkpoint,"
+              + " committed/interrupted scratch detach, active/unresolved protection, failed"
+              + " restore preservation.");
     } finally {
       try (var files = Files.walk(temp)) {
         for (Path p : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
@@ -93,6 +98,65 @@ public class PublicationTest {
     RenderFiles.restore(f[0], false);
     for (String n : RenderFiles.OUTPUTS) absent(f[0], n);
     eq(f[0], "source.txt", "source protected");
+  }
+
+  static void verifyDetach(File[] f, String expected) throws Exception {
+    File trash = RenderFiles.detachScratch(f[0], true);
+    if (trash == null || !trash.isDirectory() || RenderFiles.detachedScratch(f[0]).size() != 1)
+      throw new AssertionError("Scratch not detached or not discoverable");
+    absent(f[0], ".render-work");
+    eq(f[0], "model.ply", expected);
+    eq(f[0], "source.txt", "source protected");
+    // New render workspace is independent; a previous interrupted garbage removal is discoverable.
+    Files.createDirectories(f[1].toPath());
+    put(f[1], "new-worker", "active");
+    if (RenderFiles.detachScratch(f[0], false) != null)
+      throw new AssertionError("Active workspace detached");
+    eq(f[1], "new-worker", "active");
+    if (!RenderFiles.detachedScratch(f[0]).contains(trash))
+      throw new AssertionError("Detached scratch not recoverable on next open");
+  }
+
+  static void detachedComplete() throws Exception {
+    File[] f = scene(true);
+    RenderFiles.checkpoint(f[0], f[1]);
+    RenderFiles.publish(f[0], f[1]);
+    RenderFiles.restore(f[0], true);
+    verifyDetach(f, "new");
+  }
+
+  static void detachedInterrupted() throws Exception {
+    File[] f = scene(true);
+    RenderFiles.checkpoint(f[0], f[1]);
+    RenderFiles.publish(f[0], f[1]);
+    RenderFiles.restore(f[0], false);
+    verifyDetach(f, "old");
+  }
+
+  static void protectedScratch() throws Exception {
+    File[] f = scene(true);
+    if (RenderFiles.detachScratch(f[0], false) != null)
+      throw new AssertionError("Active scratch detached");
+    RenderFiles.checkpoint(f[0], f[1]);
+    if (RenderFiles.detachScratch(f[0], true) != null
+        || !new File(f[1], "publishing").exists()
+        || !new File(f[1], "previous/model.ply").exists())
+      throw new AssertionError("Unresolved marker or backup lost");
+  }
+
+  static void failedRestoreProtected() throws Exception {
+    File[] f = scene(true);
+    put(f[1], "publishing", "");
+    put(f[1], "previous", "broken backup");
+    try {
+      RenderFiles.restore(f[0], false);
+      throw new AssertionError("Malformed backup accepted");
+    } catch (IOException expected) {
+    }
+    if (RenderFiles.detachScratch(f[0], true) != null)
+      throw new AssertionError("Failed restore discarded scratch");
+    eq(f[1], "previous", "broken backup");
+    eq(f[0], "model.ply", "old");
   }
 
   static void noCheckpoint() throws Exception {

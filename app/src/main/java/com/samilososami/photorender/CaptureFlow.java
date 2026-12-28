@@ -19,12 +19,19 @@ final class CaptureFlow {
     volatile boolean automatic=false,closed=false;
     private volatile long lastTime, lastAttempt;
     private volatile CaptureFiles.Sample last;
+    private volatile CaptureSignal resumedReference;
     CaptureFlow(CaptureFiles f,boolean obj,Sink s){files=f;sink=s;object=obj;}
     void shoot(){if(!closed)requestAt.set(SystemClock.elapsedRealtime());}
     boolean busy(){return writing.get();}
     boolean requested(){return requestAt.get()!=0;}
     void stop(){automatic=false;requestAt.set(0);}
-    void beginSource(){stop();pass.incrementAndGet();path=new CaptureSignal.Path();last=null;lastTime=0;lastAttempt=0;}
+    int beginSource(){stop();int epoch=pass.incrementAndGet();path=new CaptureSignal.Path();last=null;resumedReference=null;lastTime=0;lastAttempt=0;return epoch;}
+    void photoReference(int epoch,int w,int h,int rotation,String cameraId){
+        if(closed||epoch!=pass.get()||last!=null)return;
+        resumedReference=null;
+        CaptureSignal seed=files.photoReference(w,h,rotation,cameraId);
+        if(!closed&&epoch==pass.get()&&last==null)resumedReference=seed;
+    }
     void close(){closed=true;stop();io.shutdown();}
     void idle(String status,String title,String detail,boolean ar){
         long req=requestAt.get();
@@ -37,8 +44,10 @@ final class CaptureFlow {
         int origin=pass.get();long now=SystemClock.elapsedRealtime();CaptureFiles.Sample prev=last;
         float dist=0, angle=0;
         if(prev!=null&&pose!=null&&prev.pose!=null){dist=CaptureSignal.distance(prev.pose,pose);angle=CaptureSignal.angle(prev.pose,pose);}
-        boolean similar=prev!=null&&prev.signal!=null&&signal.difference(prev.signal)<2.1;
-        int shared=ar||prev==null?-1:signal.shared(prev.signal);
+        CaptureSignal resume=!ar&&prev==null?resumedReference:null;
+        boolean similar=prev!=null&&prev.signal!=null?signal.difference(prev.signal)<2.1:signal.nearReference(resume);
+        int shared=ar?-1:signal.shared(prev!=null?prev.signal:resume);
+        boolean continuing=!ar&&prev==null&&files.count>0;
         float spacing=object?.065f:.17f,range=Float.NaN;
         if(object&&aim!=null&&pose!=null){
             float dx=pose[12]-aim[0],dy=pose[13]-aim[1],dz=pose[14]-aim[2];
@@ -53,7 +62,7 @@ final class CaptureFlow {
         s.status=ar?(depth?"TRACKING / DEPTH":"TRACKING / RGB"):"PHOTO GUIDE";
         boolean severe=CaptureGuidance.severe(signal.edge,prev==null||prev.signal==null?Double.NaN:prev.signal.edge);
         CaptureGuidance.Cue cue=CaptureGuidance.choose(object,ar,prev==null,duplicate,newLocation,targetOff,range,
-            Integer.bitCount(s.map.mask),shared,automatic,signal.unusable(),signal.soft(),severe);
+            Integer.bitCount(s.map.mask),shared,automatic,signal.unusable(),signal.soft(),severe,continuing);
         s.title=cue.title;s.detail=cue.detail;
         if(ar) {
             if(object&&s.map.hasTarget)s.metric=String.format(Locale.US,"%d / 16 sides · %.1f m to aim",Integer.bitCount(s.map.mask),range);
@@ -78,7 +87,7 @@ final class CaptureFlow {
                     int total=files.save(snap); boolean withDepth=snap.depth!=null;
                     // Retain only the last pose and tiny luma image, never a full RGB-D frame.
                     snap.nv21=null;snap.depth=null;snap.confidence=null;snap.points=null;
-                    if(origin==pass.get()){last=snap;lastTime=SystemClock.elapsedRealtime();path.add(snap.pose,snap.target);}
+                    if(origin==pass.get()){last=snap;resumedReference=null;lastTime=SystemClock.elapsedRealtime();path.add(snap.pose,snap.target);}
                     sink.saved(total,withDepth);
                 }catch(Exception e){automatic=false;sink.warning("View not saved. "+explain(e));}
                 finally{writing.set(false);}

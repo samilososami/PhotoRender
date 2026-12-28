@@ -17,9 +17,10 @@ final class CapturePhotos {
     final PreviewView view;
     private ProcessCameraProvider provider;private Preview preview;private ImageAnalysis analysis;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
-    private final CaptureFlow flow;private volatile boolean closed=false;private long checkedAt;
-    CapturePhotos(Context context,LifecycleOwner owner,CaptureFlow f,Problem problem){
-        flow=f;view=new PreviewView(context);
+    private final CaptureFlow flow;private final int epoch;private int refW=-1,refH=-1,refRotation=-1;private String refCameraId="";private volatile String cameraId="";private volatile boolean closed=false;private long checkedAt;
+    @androidx.annotation.OptIn(markerClass=androidx.camera.camera2.interop.ExperimentalCamera2Interop.class)
+    CapturePhotos(Context context,LifecycleOwner owner,CaptureFlow f,int sourceEpoch,Problem problem){
+        flow=f;epoch=sourceEpoch;view=new PreviewView(context);
         view.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
         view.setScaleType(PreviewView.ScaleType.FILL_CENTER);
         ListenableFuture<ProcessCameraProvider> ready=ProcessCameraProvider.getInstance(context);
@@ -34,6 +35,7 @@ final class CapturePhotos {
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888).build();
                 analysis.setAnalyzer(worker,im->analyze(im,problem));
                 Camera camera=provider.bindToLifecycle(owner,lens,preview,analysis);
+                cameraId=rearCameraId(camera);
                 camera.getCameraInfo().getCameraState().observe(owner,state->{
                     if(!closed&&state.getError()!=null)problem.show("The rear camera is unavailable. Close other camera apps and try again.");
                 });
@@ -44,15 +46,25 @@ final class CapturePhotos {
             }catch(Exception e){if(!closed)problem.show(CaptureFlow.explain(e));}
         },ContextCompat.getMainExecutor(context));
     }
+    @androidx.camera.camera2.interop.ExperimentalCamera2Interop
+    private static String rearCameraId(Camera camera){
+        try{return androidx.camera.camera2.interop.Camera2CameraInfo.from(camera.getCameraInfo()).getCameraId();}
+        catch(RuntimeException ignored){return "";}
+    }
     private void analyze(ImageProxy image,Problem problem){
         try{
             if(closed)return;
             long now=SystemClock.elapsedRealtime();if(!flow.requested()&&now-checkedAt<270)return;checkedAt=now;
             ImageProxy.PlaneProxy[] planes=image.getPlanes();int w=image.getWidth(),h=image.getHeight();
+            int rotation=image.getImageInfo().getRotationDegrees();String currentCamera=cameraId==null?"":cameraId;
+            if(w!=refW||h!=refH||rotation!=refRotation||!currentCamera.equals(refCameraId)){
+                refW=w;refH=h;refRotation=rotation;refCameraId=currentCamera;flow.photoReference(epoch,w,h,rotation,currentCamera);}
+
+            if(closed)return;
             CaptureSignal sig=new CaptureSignal(planes[0].getBuffer(),planes[0].getRowStride(),planes[0].getPixelStride(),w,h);
             flow.frame(false,false,null,null,Float.NaN,Float.NaN,sig,()->{
                 CaptureFiles.Sample sample=new CaptureFiles.Sample();sample.w=w;sample.h=h;
-                sample.rotation=image.getImageInfo().getRotationDegrees();sample.timestamp=image.getImageInfo().getTimestamp();
+                sample.rotation=rotation;sample.cameraId=currentCamera;sample.timestamp=image.getImageInfo().getTimestamp();
                 ByteBuffer[] b=new ByteBuffer[3];int[] row=new int[3],pix=new int[3];
                 for(int i=0;i<3;i++){b[i]=planes[i].getBuffer();row[i]=planes[i].getRowStride();pix[i]=planes[i].getPixelStride();}
                 sample.nv21=CaptureSignal.packNv21(b,row,pix,w,h);return sample;

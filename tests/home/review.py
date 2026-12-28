@@ -291,9 +291,9 @@ def chooser():
     find("Reconstruction source", scroll=False)
     root = hierarchy()
     shot("01-source-chooser", root)
-    find("Use tracked pass 1, 2 views, estimated metric scale")
+    find("Use tracked pass 1, 2 views, estimated metric scale, starts frame 00000")
     if args.multiple_passes:
-        find("Use tracked pass 2, 2 views, estimated metric scale")
+        find("Use tracked pass 2, 2 views, estimated metric scale, starts frame 00012")
     find("Try all selected photos, 32 views, relative scale, experimental")
 
 
@@ -405,7 +405,7 @@ else:
         last_hash = digest(path)
         # The next attempt must present the same chooser even with a prior successful model.
         chooser()
-        tap("Use tracked pass 1, 2 views, estimated metric scale")
+        tap("Use tracked pass 1, 2 views, estimated metric scale, starts frame 00000")
         done, trace = wait_state(path, {"queued", "rendering", "complete", "error"})
         assert done.get("reconstructionSource") == "tracked:qa-pass-one", done
         done, tail = wait_state(path, {"complete", "error"})

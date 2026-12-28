@@ -12,6 +12,17 @@ public class SourceAndLifecycleTest {
     if (!value) throw new AssertionError(what);
   }
 
+  static FrameSources passFixture(Set<String> excluded) {
+    FrameSources report = new FrameSources();
+    for (int i = 1; i <= 6; i++) {
+      String id = String.format(Locale.ROOT, "%05d", i);
+      String session = i <= 2 ? "A" : i <= 4 ? "B" : "C";
+      report.tracked(session, id, !excluded.contains(id));
+    }
+    report.invalid(!excluded.contains("00007"));
+    return report;
+  }
+
   public static void main(String[] args) throws Exception {
     FrameSources mixed = new FrameSources();
     mixed.tracked("smallPass");
@@ -57,6 +68,39 @@ public class SourceAndLifecycleTest {
     invalid.unreadable = 5;
     invalid.photo();
     check(!invalid.possible(), "bad metadata not a count toward minimum");
+
+    FrameSources allPasses = passFixture(Collections.emptySet());
+    FrameSources withoutA = passFixture(Set.of("00001", "00002"));
+    check(
+        allPasses.choices().size() == 4
+            && allPasses.choices().get(1).source.equals("tracked:B")
+            && allPasses.choices().get(1).passNumber == 2
+            && allPasses.choices().get(1).firstFrame.equals("00003"),
+        "original B anchor and label");
+    check(
+        withoutA.choices().size() == 3
+            && withoutA.choices().get(0).source.equals("tracked:B")
+            && withoutA.choices().get(0).passNumber == 2
+            && withoutA.choices().get(0).firstFrame.equals("00003")
+            && withoutA.choices().get(1).passNumber == 3,
+        "excluding entire earlier equal-size pass does not renumber later choices");
+    check(
+        withoutA.pass("A").number == 1
+            && withoutA.pass("C").identity().equals("Pass 3 · starts frame 00005")
+            && !withoutA.allowed("tracked:A"),
+        "inspector retains full catalog but excluded pass is not eligible");
+    FrameSources withoutFirstB = passFixture(Set.of("00003"));
+    check(
+        withoutFirstB.pass("B").firstFrame.equals("00003")
+            && !withoutFirstB.allowed("tracked:B")
+            && withoutFirstB.pass("C").number == 3,
+        "excluding anchor does not relabel or make one-view pass eligible");
+    check(
+        allPasses.unreadable == 1
+            && allPasses.total == 6
+            && passFixture(Set.of("00007")).unreadable == 0,
+        "malformed frame is not an eligible source; exclusion reversible without dropping other"
+            + " records");
 
     RenderLifecycle first = new RenderLifecycle("old");
     check(!first.cancel("other"), "old notification token cannot cancel different job");
@@ -131,7 +175,8 @@ public class SourceAndLifecycleTest {
       check(
           FocalEstimate.from35mm(bad, 600, 800) == null, "unknown or implausible focal is ignored");
     System.out.println(
-        "PASS: mixed source policy, distinct sessions/minimum, 200 generation races,"
-            + " corrupt-sibling admission, EXIF focal estimate.");
+        "PASS: mixed source policy, stable full-project pass labels, corrupt-frame eligibility,"
+            + " distinct sessions/minimum, 200 generation races, corrupt-sibling admission, EXIF"
+            + " focal estimate.");
   }
 }

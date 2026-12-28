@@ -11,10 +11,19 @@ final class CaptureGuidance {
     }
     static Cue choose(boolean object,boolean ar,boolean first,boolean duplicate,boolean newLocation,
         boolean targetOff,float range,int sectors,int shared,boolean automatic,boolean unusable,boolean soft,boolean severe){
+        return choose(object,ar,first,duplicate,newLocation,targetOff,range,sectors,shared,automatic,unusable,soft,severe,false);
+    }
+    static Cue choose(boolean object,boolean ar,boolean first,boolean duplicate,boolean newLocation,
+        boolean targetOff,float range,int sectors,int shared,boolean automatic,boolean unusable,boolean soft,boolean severe,boolean resuming){
+
         if(unusable)return new Cue("The camera needs more detail","Uncover the lens or aim at a well-lit, textured surface.");
         if(severe)return new Cue("Hold still and check focus","Very little sharp detail. Hold steady or add light before capturing.");
         String title,detail;
-        if(first){
+        if(first&&!ar&&resuming){
+            if(duplicate){title="Move to a new viewpoint";detail="This matches the last saved view closely. Step sideways before capturing.";}
+            else if(shared>=3){title="Shared detail found";detail="Keep the last view in frame, then take the next view.";}
+            else{title="Continue your capture";detail=object?"Compare Last view. Move around the object with two-thirds overlap.":"Compare Last view. Move along the wall and keep a corner visible.";}
+        }else if(first){
             title=object?"Center your subject":"Start at a room corner";
             detail=object?"Frame the whole object. Take the first view from the side.":"Face a textured wall. Keep the floor and a corner in view.";
         }else if(targetOff){
