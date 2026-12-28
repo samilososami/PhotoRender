@@ -14,8 +14,6 @@ import android.util.*;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.*;
@@ -1584,10 +1582,7 @@ public class MainActivity extends Activity {
       if (model) {
         try {
           JSONObject r =
-              new JSONObject(
-                  new String(
-                      Files.readAllBytes(new File(scan, "result.json").toPath()),
-                      StandardCharsets.UTF_8));
+              new JSONObject(ResultMetadata.read(new File(scan, "result.json")));
           String unit = ModelFacts.scale(r.opt("metric"));
           Integer vertices = ModelFacts.count(r.opt("vertices")),
               faces = ModelFacts.count(r.opt("faces"));
@@ -1724,12 +1719,13 @@ public class MainActivity extends Activity {
       desc(
           body,
           sources.trackedCount()
-              + " tracked views · "
+              + (sources.trackedCount() == 1 ? " tracked view · " : " tracked views · ")
               + pass
               + " · "
               + sources.untracked
-              + " photo-only views");
-    } else if (sources.total > 0) desc(body, sources.total + " photo-only views · relative scale");
+              + (sources.untracked == 1 ? " photo-only view" : " photo-only views"));
+    } else if (sources.total > 0)
+      desc(body, sources.total + (sources.total == 1 ? " photo-only view" : " photo-only views") + " · relative scale");
     if (sources.unknownOrigin > 0) {
       desc(
           body,

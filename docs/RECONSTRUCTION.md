@@ -49,3 +49,17 @@ Distinct neural witness separation is checked across all pairs in the bounded se
 **Surviving registration support.** In photo-only mode, the final independent registration gate counts distinct geometrically consistent landmarks observed by at least three surviving cameras. It removes cameras simultaneously and repeats the gate to a fixed point: a rejected camera cannot remain an independent witness for a retained one. The gate can make at most one more pass than the number of provisional registrations and checks cancellation/resources between cameras. Sparse feature-depth anchors are populated only after the final surviving set meets the existing registration minimum. No thresholds are lowered to keep a failing camera. The desktop regression `tests/reconstruction/sfm_gate.sh` (set `OPENCV_JAR` to an installed OpenCV 4.x Java jar) covers a six-camera orphan-support cascade, eight camera orderings, a valid stable three-view core, removal of orphan anchor depths and cancellation.
 
 Tracking-session identity is parsed from the original JSON value: non-string values (including JSON null, booleans and numbers) and reserved absence labels cannot become a common origin through string coercion. In the final SfM support gate, the reprojection-residual check precedes the distinct-landmark test, so an invalid duplicate observation cannot hide a valid observation of the same landmark. The synthetic duplicate-order regression verifies the same valid support in both keypoint orderings.
+
+**Repeated camera stops in photo-only scans.** A repeat photo or a roll at the same
+spot is not a third perspective. Each counted landmark observation must now
+participate in three surviving sightlines with pairwise parallax of at least
+0.25°. The fixed-point gate retains one well-supported representative of very
+near camera centres, relative to both the recovered seed baseline and the local
+landmark range. In a wider band of resection uncertainty it only merges similar
+centres if a single rotation, estimated from two feature bearings, also explains
+at least 90% of the other common feature bearings within roughly one working
+feature pixel. This protects useful close-up motion better than deduplicating
+by absolute distance. No metric distance or accuracy is inferred. Identified repeats do
+not increase the surviving-view count, the registration fraction, or downstream
+fusion weight. An ambiguous low-parallax scan may now be rejected; move to a
+different position rather than only turning the phone.

@@ -13,7 +13,6 @@ import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.text.NumberFormat;
 import java.util.*;
 import java.util.concurrent.*;
@@ -85,15 +84,9 @@ public final class ViewerActivity extends Activity {
               String t = ProjectStore.read(dir).optString("name", "Scan").trim();
               JSONObject r = new JSONObject();
               File meta = child(dir, "result.json");
-              if (meta.isFile() && meta.length() <= 256 * 1024) {
-                try (InputStream input = new FileInputStream(meta);
-                    ByteArrayOutputStream data = new ByteArrayOutputStream()) {
-                  byte[] b = new byte[4096];
-                  int k;
-                  while ((k = input.read(b)) >= 0) data.write(b, 0, k);
-                  r = new JSONObject(data.toString(StandardCharsets.UTF_8.name()));
-                } catch (Exception ignored) {
-                }
+              try {
+                r = new JSONObject(ResultMetadata.read(meta));
+              } catch (Exception ignored) {
               }
               File src = child(dir, "model.ply");
               long length = src.length(), stamp = src.lastModified();

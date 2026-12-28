@@ -444,20 +444,123 @@ final class ReconSfm implements AutoCloseable {
       }
       if (regs.size() == before) break;
     }
-    return verifyRegistered(frames, regs, tick);
+    return verifyRegistered(frames, regs, distance(a.v.c, b.v.c), tick);
+  }
+
+  // Photo-only coordinates are arbitrary. A translated seed fixes their scale within
+  // this run; rotations and tiny resection jitter at one stop do not add a viewpoint.
+  private static double typicalRange(F f, Pair shared) {
+    double[] depths = new double[shared.n];
+    for (int j = 0; j < shared.n; j++)
+      depths[j] = distance(f.v.c, f.map[shared.a[j]]);
+    Arrays.sort(depths);
+    return depths[depths.length / 2];
+  }
+
+  private static boolean differentRay(View a, View b, double[] p) {
+    double x = a.c[0] - p[0], y = a.c[1] - p[1], z = a.c[2] - p[2];
+    double X = b.c[0] - p[0], Y = b.c[1] - p[1], Z = b.c[2] - p[2];
+    double denom = Math.sqrt((x * x + y * y + z * z) * (X * X + Y * Y + Z * Z));
+    return denom > 0 && (x * X + y * Y + z * Z) < .9999904807207345 * denom; // 0.25 degrees
+  }
+
+  private static double[] bearing(Point p) {
+    double z = 1. / Math.sqrt(1 + p.x*p.x + p.y*p.y);
+    return new double[] {p.x*z, p.y*z, z};
+  }
+
+  // A camera rotation preserves angular distances between its image bearings. Two
+  // separated matched bearings define an orthonormal basis in each camera; test
+  // that same rotation against all the OTHER common landmarks, not its two anchors.
+  private static double[] bearingBasis(double[] u, double[] second) {
+    double d = dot(u, 0, second, 0);
+    double x = second[0]-d*u[0], y = second[1]-d*u[1], z = second[2]-d*u[2];
+    double n = Math.sqrt(x*x+y*y+z*z);
+    if (n < .07) return null;
+    x /= n; y /= n; z /= n;
+    return new double[]{u[0],u[1],u[2], x,y,z,
+        u[1]*z-u[2]*y, u[2]*x-u[0]*z, u[0]*y-u[1]*x};
+  }
+
+  private static boolean rotationExplains(F a, Pair pa, F b, Pair pb) {
+    IdentityHashMap<double[], Integer> match = new IdentityHashMap<>();
+    for (int i=0;i<pa.n;i++) match.put(a.map[pa.a[i]], pa.a[i]);
+    int cap = Math.min(pa.n, pb.n), count=0;
+    double[][] u = new double[cap][], v = new double[cap][];
+    for (int i=0;i<pb.n;i++) {
+      int jb=pb.a[i]; Integer ja=match.get(b.map[jb]);
+      if (ja!=null) {
+        u[count]=bearing(a.xy[ja]); v[count++]=bearing(b.xy[jb]);
+      }
+    }
+    if (count < 12) return false;
+    double tolerance = Math.min(.004, 1.2 / Math.max(a.focal, b.focal));
+    double cos = Math.cos(tolerance);
+    for (int trial=0;trial<4;trial++) {
+      int i0=trial*(count-1)/3, i1=i0;
+      for (int i=0;i<count;i++)
+        if (dot(u[i0],0,u[i],0) < dot(u[i0],0,u[i1],0)) i1=i;
+      double[] A=bearingBasis(u[i0],u[i1]), B=bearingBasis(v[i0],v[i1]);
+      if (A==null || B==null) continue;
+      int good=0;
+      for (int i=0;i<count;i++) {
+        if (i==i0 || i==i1) continue;
+        double agreement=0;
+        for (int j=0;j<9;j+=3) agreement+=dot(A,j,u[i],0)*dot(B,j,v[i],0);
+        if (agreement>=cos) good++;
+      }
+      if (good >= Math.ceil(.9*(count-2))) return true;
+    }
+    return false;
+  }
+
+  // At most 48 tested photo keyframes in production. A track's repeated detections
+  // in one frame share one bit. Return only views participating in a pairwise
+  // separated triangle of rays. Two bounded pair loops, independent of visit order.
+  private static long supportedRays(List<F> frames, long mask, double[] xyz, long[] edges) {
+    if (Long.bitCount(mask) < 3) return 0;
+    for (long aa = mask; aa != 0; aa &= aa - 1) {
+      int a = Long.numberOfTrailingZeros(aa);
+      edges[a] = 0;
+    }
+    for (long aa = mask; aa != 0; aa &= aa - 1) {
+      int a = Long.numberOfTrailingZeros(aa);
+      for (long bb = aa & (aa - 1); bb != 0; bb &= bb - 1) {
+        int b = Long.numberOfTrailingZeros(bb);
+        if (differentRay(frames.get(a).v, frames.get(b).v, xyz)) {
+          edges[a] |= 1L << b;
+          edges[b] |= 1L << a;
+        }
+      }
+    }
+    long kept = 0;
+    for (long aa = mask; aa != 0; aa &= aa - 1) {
+      int a = Long.numberOfTrailingZeros(aa);
+      for (long bb = (aa & (aa - 1)) & edges[a]; bb != 0; bb &= bb - 1) {
+        int b = Long.numberOfTrailingZeros(bb);
+        long third = edges[a] & edges[b];
+        if (third != 0) {
+          kept |= (1L << a) | (1L << b) | third;
+          if (kept == mask) return kept;
+        }
+      }
+    }
+    return kept;
   }
 
   /**
    * Close the registration gate over the surviving cameras. A rejected camera must not count
    * as a third observation or authorize sparse depth in the retained model.
    */
-  static int verifyRegistered(List<F> frames, List<Integer> regs, Tick tick) throws Exception {
+  static int verifyRegistered(List<F> frames, List<Integer> regs, double seedBaseline, Tick tick) throws Exception {
     int n = frames.size();
+    if (n > Long.SIZE || !(seedBaseline > 0 && Double.isFinite(seedBaseline)))
+      throw new IOException("Cannot verify the photo viewpoints.");
     ArrayList<Integer> verified = new ArrayList<>(regs);
     ArrayList<Pair> supports = new ArrayList<>();
     while (true) {
       // All decisions in a pass see the same immutable set of provisional cameras.
-      IdentityHashMap<double[], Integer> tracks = new IdentityHashMap<>();
+      IdentityHashMap<double[], Long> tracks = new IdentityHashMap<>();
       for (int id : verified) {
         tick.run();
         F f = frames.get(id);
@@ -465,8 +568,14 @@ final class ReconSfm implements AutoCloseable {
         for (int j = 0; j < f.map.length; j++) {
           double[] pos = f.map[j];
           if (pos != null && residual(f, j, pos) <= 2.65 && seen.add(pos))
-            tracks.put(pos, tracks.getOrDefault(pos, 0) + 1);
+            tracks.put(pos, tracks.getOrDefault(pos, 0L) | (1L << id));
         }
+      }
+      int trackTick = 0;
+      long[] rayEdges = new long[n];
+      for (Map.Entry<double[], Long> e : tracks.entrySet()) {
+        if ((trackTick++ & 255) == 0) tick.run();
+        e.setValue(supportedRays(frames, e.getValue(), e.getKey(), rayEdges));
       }
       ArrayList<Integer> next = new ArrayList<>();
       supports.clear();
@@ -478,7 +587,7 @@ final class ReconSfm implements AutoCloseable {
         for (int j = 0; j < f.map.length; j++) {
           double[] pos = f.map[j];
           if (pos == null
-              || tracks.getOrDefault(pos, 0) < 3
+              || (tracks.getOrDefault(pos, 0L) & (1L << id)) == 0
               || residual(f, j, pos) > 2.65
               || !seen.add(pos)) continue;
           shared.a[shared.n++] = j;
@@ -487,6 +596,46 @@ final class ReconSfm implements AutoCloseable {
           next.add(id);
           supports.add(shared);
         }
+      }
+      // Keep one well-supported representative at a near-identical centre. Cap the
+      // seed-relative radius by local scene range so genuinely useful close-up motion
+      // is not discarded merely because the seed was far away. Stable frame ids break
+      // ties; geographical extremes are not chained through intermediate near-centres.
+      ArrayList<Integer> ranked = new ArrayList<>();
+      double[] range = new double[n];
+      for (int i = 0; i < next.size(); i++) {
+        ranked.add(i);
+        range[next.get(i)] = typicalRange(frames.get(next.get(i)), supports.get(i));
+      }
+      ranked.sort((a,b) -> {
+        int quality = Integer.compare(supports.get(b).n, supports.get(a).n);
+        return quality != 0 ? quality : Integer.compare(next.get(a), next.get(b));
+      });
+      ArrayList<Integer> representatives = new ArrayList<>();
+      for (int i : ranked) {
+        int id = next.get(i);
+        boolean repeat = false;
+        tick.run();
+        for (int h : representatives) {
+          int other = next.get(h);
+          double local = Math.min(range[id], range[other]);
+          double separation = distance(frames.get(id).v.c, frames.get(other).v.c);
+          // A wider error band requires a second, independent test in the actual
+          // matched image bearings: an apparent translation unsupported at ~1px.
+          if (separation <= Math.min(.025 * seedBaseline, .012 * local)
+              || separation <= Math.min(.12 * seedBaseline, .05 * local)
+                 && rotationExplains(frames.get(id), supports.get(i), frames.get(other), supports.get(h))) {
+            repeat = true;
+            break;
+          }
+        }
+        if (!repeat) representatives.add(i);
+      }
+      if (representatives.size() < next.size()) {
+        Set<Integer> distinct = new HashSet<>();
+        for (int i : representatives) distinct.add(next.get(i));
+        for (int i = next.size()-1; i >= 0; i--)
+          if (!distinct.contains(next.get(i))) { next.remove(i); supports.remove(i); }
       }
       // Every nonterminal pass strictly shrinks the set; no more than regs.size()+1 passes.
       if (next.size() == verified.size()) break;

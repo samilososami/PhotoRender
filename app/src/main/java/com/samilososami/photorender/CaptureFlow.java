@@ -16,16 +16,21 @@ final class CaptureFlow {
     private volatile CaptureSignal.Path path=new CaptureSignal.Path(); private final AtomicInteger pass=new AtomicInteger();
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private final AtomicBoolean writing=new AtomicBoolean(); private final AtomicLong requestAt=new AtomicLong();
-    volatile boolean automatic=false,closed=false;
+    private final CaptureAutoState autoState=new CaptureAutoState();
+    volatile boolean closed=false;
     private volatile long lastTime, lastAttempt;
     private volatile CaptureFiles.Sample last;
     private volatile CaptureSignal resumedReference;
     CaptureFlow(CaptureFiles f,boolean obj,Sink s){files=f;sink=s;object=obj;}
-    void shoot(){if(!closed)requestAt.set(SystemClock.elapsedRealtime());}
+    synchronized void shoot(){if(!closed&&!autoState.paused())requestAt.set(SystemClock.elapsedRealtime());}
+    boolean automatic(){return autoState.enabled();}
+    synchronized boolean toggleAuto(){return !closed&&autoState.toggle();}
+    synchronized CaptureAutoState.Pause pauseForDialog(Object origin){requestAt.set(0);return autoState.pause(origin);}
+    synchronized void returnFromDialog(CaptureAutoState.Pause pause,Object origin,boolean allowed){autoState.resume(pause,origin,allowed&&!closed);}
     boolean busy(){return writing.get();}
     boolean requested(){return requestAt.get()!=0;}
-    void stop(){automatic=false;requestAt.set(0);}
-    int beginSource(){stop();int epoch=pass.incrementAndGet();path=new CaptureSignal.Path();last=null;resumedReference=null;lastTime=0;lastAttempt=0;return epoch;}
+    synchronized void stop(){autoState.stop();requestAt.set(0);}
+    synchronized int beginSource(){stop();int epoch=pass.incrementAndGet();path=new CaptureSignal.Path();last=null;resumedReference=null;lastTime=0;lastAttempt=0;return epoch;}
     void photoReference(int epoch,int w,int h,int rotation,String cameraId){
         if(closed||epoch!=pass.get()||last!=null)return;
         resumedReference=null;
@@ -62,7 +67,7 @@ final class CaptureFlow {
         s.status=ar?(depth?"TRACKING / DEPTH":"TRACKING / RGB"):"PHOTO GUIDE";
         boolean severe=CaptureGuidance.severe(signal.edge,prev==null||prev.signal==null?Double.NaN:prev.signal.edge);
         CaptureGuidance.Cue cue=CaptureGuidance.choose(object,ar,prev==null,duplicate,newLocation,targetOff,range,
-            Integer.bitCount(s.map.mask),shared,automatic,signal.unusable(),signal.soft(),severe,continuing);
+            Integer.bitCount(s.map.mask),shared,automatic(),signal.unusable(),signal.soft(),severe,continuing);
         s.title=cue.title;s.detail=cue.detail;
         if(ar) {
             if(object&&s.map.hasTarget)s.metric=String.format(Locale.US,"%d / 16 sides · %.1f m to aim",Integer.bitCount(s.map.mask),range);
@@ -70,14 +75,18 @@ final class CaptureFlow {
             else s.metric="Finding an aim point";
         }else s.metric="Overlap guide · no pose";
         sink.live(s);
-        if(writing.get())return;
-        long manual=requestAt.get();
-        boolean trigger=manual!=0 || (ar&&automatic&&now-lastTime>1050&&now-lastAttempt>450&&newLocation&&!severe&&!targetOff);
-        if(!trigger)return;
-        if(manual!=0 && !requestAt.compareAndSet(manual,0))return;
-        if(signal.unusable()||duplicate){if(manual!=0)sink.warning(signal.unusable()?"Too dark or too little detail. Try another view.":"Step sideways before taking the next view.");return;}
-        if(!writing.compareAndSet(false,true))return;
-        lastAttempt=now;
+        // Dialog pause/stop and capture admission share this lock. Already-admitted saves may
+        // finish, but no new frame can be admitted while a modal pause is active.
+        synchronized(this){
+            if(closed||origin!=pass.get()||writing.get()||autoState.paused())return;
+            long manual=requestAt.get();
+            boolean trigger=manual!=0 || (ar&&automatic()&&now-lastTime>1050&&now-lastAttempt>450&&newLocation&&!severe&&!targetOff);
+            if(!trigger)return;
+            if(manual!=0 && !requestAt.compareAndSet(manual,0))return;
+            if(signal.unusable()||duplicate){if(manual!=0)sink.warning(signal.unusable()?"Too dark or too little detail. Try another view.":"Step sideways before taking the next view.");return;}
+            if(!writing.compareAndSet(false,true))return;
+            lastAttempt=now;
+        }
         try{
             CaptureFiles.Sample snap=freeze.copy();
             snap.signal=signal;
@@ -89,7 +98,7 @@ final class CaptureFlow {
                     snap.nv21=null;snap.depth=null;snap.confidence=null;snap.points=null;
                     if(origin==pass.get()){last=snap;resumedReference=null;lastTime=SystemClock.elapsedRealtime();path.add(snap.pose,snap.target);}
                     sink.saved(total,withDepth);
-                }catch(Exception e){automatic=false;sink.warning("View not saved. "+explain(e));}
+                }catch(Exception e){stop();sink.warning("View not saved. "+explain(e));}
                 finally{writing.set(false);}
             });
         }catch(Exception e){writing.set(false);throw e;}

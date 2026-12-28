@@ -88,7 +88,7 @@ final class CaptureTracked implements GLSurfaceView.Renderer {
         }catch(RuntimeException e){fail(e);}
     }
     @Override public void onSurfaceChanged(GL10 unused,int width,int height){w=width;h=height;lastRotation=-1;uvReady=false;GLES20.glViewport(0,0,w,h);}
-    private void fail(Exception e){if(!broken){broken=true;android.util.Log.w("PhotoRenderCapture","Tracked camera stopped",e);problem.show(CaptureFlow.explain(e));}}
+    private void fail(Exception e){if(!broken){broken=true;flow.stop();android.util.Log.w("PhotoRenderCapture","Tracked camera stopped",e);problem.show(CaptureFlow.explain(e));}}
     @Override public void onDrawFrame(GL10 unused){
         GLES20.glClearColor(.055f,.065f,.067f,1);GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
         if(!active||broken)return;

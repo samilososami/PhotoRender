@@ -26,6 +26,7 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
     private CaptureInstrument reticle,gauge;private TextView modeLabel,status,counter,headline,hint,metric,finish,auto,shutter,guide;private ProgressBar snapshotProgress;
     private final CaptureStartup startup=new CaptureStartup();private Thread snapshotWorker;private CaptureFlow flow;private CaptureFiles store;private CaptureTracked ar;private CapturePhotos photos;
     private boolean object,resumed=false,prompt=false,checkedDraft=false,installRequested=false,activeAr=false,checking=false,terminal=false;
+    private CaptureAutoState.Pause dialogAuto;
     private boolean freshPhotoPreference=false,cameraRequested=false,cameraFault=false,photoNotice=false;private int checkGen;
     private long transientUntil=0,liveTime=0,lastReady=0;private int shownCount;private final CaptureGuidance.Announcer announcer=new CaptureGuidance.Announcer();
     @Override public void onCreate(Bundle b){
@@ -100,17 +101,17 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
         LinearLayout labels=new LinearLayout(this);labels.setPadding(dp(10),0,0,0);labels.setOrientation(LinearLayout.VERTICAL);
         metric=label("LOCAL DRAFT",10,LIME,true);headline=label("Loading saved views",20,PAPER,false);headline.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         labels.addView(metric);labels.addView(headline);instrument.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
-        hint=label("Checking source frames and tracking sessions locally. Back leaves the draft unchanged.",13,ASH,false);hint.setMinLines(2);hint.setPadding(0,dp(3),0,dp(8));footer.addView(hint);
+        hint=label("Checking source frames and tracking sessions locally. Back keeps saved source views.",13,ASH,false);hint.setMinLines(2);hint.setPadding(0,dp(3),0,dp(8));footer.addView(hint);
         View rule=new View(this);rule.setBackgroundColor(LINE);footer.addView(rule,new LinearLayout.LayoutParams(-1,1));
         LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL);actions.setPadding(0,dp(9),0,0);footer.addView(actions);
         auto=control("Auto off","Toggle automatic tracked capture",false);auto.setOnClickListener(v->{
-            if(flow==null)return;
+            if(flow==null||prompt||!resumed||terminal||cameraFault)return;
             if(ar==null){toggleReference();return;}
-            flow.automatic=!flow.automatic;styleAuto();
-            warning(flow.automatic?"Auto is on. Step slowly; views save at new positions.":"Auto is off. Tap Capture for each view.");
+            flow.toggleAuto();styleAuto();
+            warning(flow.automatic()?"Auto is on. Step slowly; views save at new positions.":"Auto is off. Tap Capture for each view.");
         });
         shutter=control("Capture","Capture a new viewpoint",true);shutter.setOnClickListener(v->{
-            if(flow==null)return;
+            if(flow==null||prompt||!resumed||terminal)return;
             if(flow.busy()){warning("Finishing the previous view.");return;}
             if(cameraFault){
                 if(photos!=null){photos.close();photos=null;}
@@ -159,8 +160,8 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
         if(flow==null)return;
         if(ar==null){auto.setText(referencePanel.getVisibility()==View.VISIBLE?"Hide view":"Last view");auto.setContentDescription("Show or hide the previous camera view for overlap");}
         else if(referencePanel.getVisibility()==View.VISIBLE){referencePanel.setVisibility(View.GONE);referenceToken++;auto.setText("Auto off");}
-        else {auto.setText(flow.automatic?"Auto on":"Auto off");auto.setContentDescription(flow.automatic?"Turn automatic capture off":"Turn automatic capture on");}
-        auto.setTextColor(flow.automatic?LIME:PAPER);auto.setBackground(box(flow.automatic?SEL:COAL,flow.automatic?LIME:LINE,5));
+        else {auto.setText(flow.automatic()?"Auto on":"Auto off");auto.setContentDescription(flow.automatic()?"Turn automatic capture off":"Turn automatic capture on");}
+        auto.setTextColor(flow.automatic()?LIME:PAPER);auto.setBackground(box(flow.automatic()?SEL:COAL,flow.automatic()?LIME:LINE,5));
     }
     private void toggleReference(){
         if(flow==null||store==null)return;
@@ -180,7 +181,7 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
     }
     @Override protected void onResume(){super.onResume();resumed=true;if(flow!=null&&!isFinishing())begin();}
     @Override protected void onPause(){
-        resumed=false;checkGen++;checking=false;if(flow!=null)flow.stop();
+        resumed=false;checkGen++;checking=false;dialogAuto=null;if(flow!=null)flow.stop();
         if(ar!=null&&activeAr){try{ar.pause();}catch(RuntimeException ignored){}activeAr=false;}
         super.onPause();
     }
@@ -198,7 +199,7 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
             checkedDraft=true;
             if(store.tracked>0){prompt=true;
                 new AlertDialog.Builder(this).setTitle("Continue this project?")
-                .setMessage("Your "+shownCount+" saved views are safe. A new tracking pass starts in a separate coordinate system. Before reconstruction, select which separate pass to use. Photos from unrelated tracking origins cannot be joined automatically.")
+                .setMessage("Your "+shownCount+(shownCount==1?" saved view is safe. ":" saved views are safe. ")+"A new tracking pass starts in a separate coordinate system. Before reconstruction, select which separate pass to use. Photos from unrelated tracking origins cannot be joined automatically.")
                 .setPositiveButton(canFinish()?"Use saved views":"Keep saved draft",(d,v)->{prompt=false;if(canFinish())finishCapture();else finish();})
                 .setNegativeButton("New pass",(d,v)->{prompt=false;begin();})
                 .setOnCancelListener(d->{prompt=false;finish();}).show();return;}
@@ -240,16 +241,27 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
     }
     private void announce(String message){if(message!=null&&!message.isEmpty()&&resumed&&!terminal)status.announceForAccessibility(message);}
     private static final String PHOTO_LIMIT="Photo-only reconstruction is experimental. It may fail or produce a model without reliable scale.";
+    private void pauseDialog(){
+        if(checking){checkGen++;checking=false;}
+        dialogAuto=flow.pauseForDialog(ar);styleAuto();prompt=true;
+    }
+    private void returnToCamera(){
+        prompt=false;
+        CaptureAutoState.Pause paused=dialogAuto;dialogAuto=null;
+        if(flow!=null)flow.returnFromDialog(paused,ar,resumed&&activeAr&&!terminal&&!cameraFault&&!isFinishing()&&!isDestroyed());
+        styleAuto();begin();
+    }
+    private void discardDialog(){prompt=false;dialogAuto=null;if(flow!=null)flow.stop();styleAuto();}
     private void photoChoice(Runnable continuation){
         if(prompt||terminal)return;
-        flow.stop();styleAuto();prompt=true;
+        pauseDialog();
         boolean mixed=store.tracked>0;
         new AlertDialog.Builder(this).setTitle("Use photo guide?")
             .setMessage(PHOTO_LIMIT+" Tracked capture is recommended when available."
                 +(mixed?"\n\nExisting tracked views stay separate. New photos do not share their positions; choose a source before reconstruction.":""))
-            .setPositiveButton("Use photo guide",(d,v)->{prompt=false;continuation.run();})
-            .setNegativeButton("Stay",(d,v)->{prompt=false;begin();})
-            .setOnCancelListener(d->{prompt=false;begin();}).show();
+            .setPositiveButton("Use photo guide",(d,v)->{discardDialog();continuation.run();})
+            .setNegativeButton("Stay",(d,v)->returnToCamera())
+            .setOnCancelListener(d->returnToCamera()).show();
     }
     private void startAR(boolean mayInstall){
         if(!resumed||terminal)return;Session s=null;
@@ -266,10 +278,10 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
     private void fallback(String reason){
         if(terminal||isFinishing())return;
         if(ar!=null){if(activeAr)try{ar.pause();}catch(Exception ignored){}activeAr=false;try{ar.close();}catch(Exception ignored){}ar=null;}
-        flow.stop();freshPhotoPreference=true;startPhotos();warning(reason+(store.tracked>0?" Tracked views remain separate; choose a source later.":""));
+        flow.stop();dialogAuto=null;freshPhotoPreference=true;startPhotos();warning(reason+(store.tracked>0?" Tracked views remain separate; choose a source later.":""));
     }
     private void startPhotos(){
-        if(photos!=null||terminal||!resumed)return;
+        if(photos!=null||terminal||!resumed||prompt)return;
         if(!photoNotice&&!getPreferences(MODE_PRIVATE).getBoolean("photoNotice",false)){
             prompt=true;
             new AlertDialog.Builder(this).setTitle("Photo guide")
@@ -325,23 +337,23 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
         });
     }
     private void help(){
-        if(flow==null||prompt||terminal)return;flow.stop();styleAuto();prompt=true;
+        if(flow==null||prompt||terminal||!resumed)return;pauseDialog();
         boolean tracked=ar!=null;
         String m=object?"1. Start about 0.5 m or more from a still, matte subject. Use a textured background.\n2. Walk around it at about the same distance. Keep two thirds of the previous view in frame.\n3. Add a higher pass for the top. Move your feet; turning in place or spinning the object breaks the geometry.":"1. Start in one corner with both wall and floor visible.\n2. Walk the perimeter in small steps; overlap the last frame. Do not just pan in place.\n3. Revisit corners from another height. Avoid mirrors and moving people.";
         m+="\n\n"+(tracked?"The orbit sectors or floor trail reflect actual camera positions, not surface completeness.":"Photo guide saves RGB only. Its overlap hint checks shared image detail; it does not measure pose, depth or coverage. Reconstruction is experimental and may lack reliable scale.");
         if(tracked)m+="\n\nDistance is an AR estimate. Room cells are 35 cm on the floor plane; the path measures horizontal travel between saved views.";
         if(tracked)m+="\n\nTracked mode uses Google Play Services for AR (ARCore), provided by Google and governed by the Google Privacy Policy.";
         AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle(object?"Object capture guide":"Room capture guide").setMessage(m)
-            .setPositiveButton("Back to camera",(d,v)->prompt=false)
-            .setOnCancelListener(d->prompt=false);
+            .setPositiveButton("Back to camera",(d,v)->returnToCamera())
+            .setOnCancelListener(d->returnToCamera());
         if(!tracked)b.setNegativeButton("Check AR support",(d,v)->{
             prompt=false;
             if(store.count>store.tracked){prompt=true;
                 new AlertDialog.Builder(this).setTitle("Try new tracked pass?")
                     .setMessage("Photos already saved have no measured camera positions. New tracked views form a separate pass; mixed views will not automatically fuse. Choose your source before reconstruction.")
-                    .setPositiveButton("Check tracking",(dlg,which)->{prompt=false;checkTracking();})
-                    .setNegativeButton("Stay",(dlg,which)->prompt=false).setOnCancelListener(dlg->prompt=false).show();
-            }else checkTracking();
+                    .setPositiveButton("Check tracking",(dlg,which)->{discardDialog();checkTracking();})
+                    .setNegativeButton("Stay",(dlg,which)->returnToCamera()).setOnCancelListener(dlg->returnToCamera()).show();
+            }else {discardDialog();checkTracking();}
         });
         else b.setNegativeButton("Use photo guide",(d,v)->{prompt=false;photoChoice(()->{photoNotice=true;getPreferences(MODE_PRIVATE).edit().putBoolean("photoNotice",true).apply();fallback("Switched to photo guide. New photos have no tracking data.");});});
         b.show();
@@ -351,26 +363,27 @@ public final class CaptureActivity extends ComponentActivity implements CaptureF
         freshPhotoPreference=false;cameraLayer.removeAllViews();begin();
     }
     private void finishCapture(){
-        if(flow==null||store==null)return;
-        flow.stop();styleAuto();
-        if(flow.busy()){warning("Wait for this view to finish saving.");return;}
-        if(!canFinish()){warning(store.admission().next());return;}
+        if(flow==null||store==null||prompt||terminal||!resumed)return;
+        pauseDialog();
+        if(flow.busy()){returnToCamera();warning("Wait for this view to finish saving.");return;}
+        if(!canFinish()){returnToCamera();warning(store.admission().next());return;}
         int eligible=store.admission().eligible;if(eligible<(object?18:22)){
-            prompt=true;new AlertDialog.Builder(this).setTitle("Finish with "+eligible+(eligible==shownCount?" views?":" eligible views?"))
+            new AlertDialog.Builder(this).setTitle("Finish with "+eligible+(eligible==shownCount?" views?":" eligible views?"))
                 .setMessage("More overlapping views usually recover more detail. You can keep capturing or return to review the available source options.")
-                .setPositiveButton("Finish pass",(d,v)->{prompt=false;accept();}).setNegativeButton("Keep capturing",(d,v)->{prompt=false;begin();})
-                .setOnCancelListener(d->{prompt=false;begin();}).show();return;}
+                .setPositiveButton("Finish pass",(d,v)->accept()).setNegativeButton("Keep capturing",(d,v)->returnToCamera())
+                .setOnCancelListener(d->returnToCamera()).show();return;}
         accept();
     }
-    private void accept(){if(flow==null||store==null)return;if(flow.busy()){warning("Wait for this view to finish saving.");return;}flow.stop();setResult(RESULT_OK,new Intent().putExtra("scan_dir",store.scan.getAbsolutePath()));finish();}
+    private void accept(){if(flow==null||store==null)return;if(flow.busy()){returnToCamera();warning("Wait for this view to finish saving.");return;}discardDialog();setResult(RESULT_OK,new Intent().putExtra("scan_dir",store.scan.getAbsolutePath()));finish();}
     private void leave(){
         if(startup.loading()||flow==null){
             startup.close();if(snapshotWorker!=null)snapshotWorker.interrupt();finish();return;
         }
-        if(prompt)return;if(flow.busy()){warning("Wait for this view to finish saving.");return;}
-        if(shownCount==0){finish();return;}flow.stop();styleAuto();prompt=true;
-        new AlertDialog.Builder(this).setTitle("Leave capture?").setMessage("Your "+shownCount+" saved views stay in this project as a draft.")
-            .setPositiveButton("Save and leave",(d,v)->{prompt=false;finish();}).setNegativeButton("Stay",(d,v)->prompt=false)
-            .setOnCancelListener(d->prompt=false).show();
+        if(prompt||terminal||!resumed)return;pauseDialog();
+        if(flow.busy()){returnToCamera();warning("Wait for this view to finish saving.");return;}
+        if(shownCount==0){discardDialog();finish();return;}
+        new AlertDialog.Builder(this).setTitle("Leave capture?").setMessage("Your "+shownCount+(shownCount==1?" saved view stays":" saved views stay")+" in this project.")
+            .setPositiveButton("Save and leave",(d,v)->{discardDialog();finish();}).setNegativeButton("Stay",(d,v)->returnToCamera())
+            .setOnCancelListener(d->returnToCamera()).show();
     }
 }

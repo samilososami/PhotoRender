@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 classes=$(mktemp -d)
 trap 'rm -rf -- "$classes"' EXIT
-javac --release 17 -d "$classes" app/src/main/java/com/samilososami/photorender/{RenderFiles,SelectedFrames,RenderLifecycle,FrameSources,ReconSelection,FocalEstimate,JobAdmission,WorkspaceRescue,FrameRevision,FrameNavigation,ModelFacts,ImportRevision}.java tests/home/{PublicationTest,SelectionTest,SourceAndLifecycleTest,WorkspaceRescueTest,ModelAndFrameUiTest,ImportRevisionTest}.java
+javac --release 17 -d "$classes" app/src/main/java/com/samilososami/photorender/{RenderFiles,SelectedFrames,RenderLifecycle,FrameSources,ReconSelection,FocalEstimate,JobAdmission,WorkspaceRescue,FrameRevision,FrameNavigation,ModelFacts,ImportRevision,ResultMetadata}.java tests/home/{PublicationTest,SelectionTest,SourceAndLifecycleTest,WorkspaceRescueTest,ModelAndFrameUiTest,ImportRevisionTest,ResultMetadataTest}.java
 java -cp "$classes" com.samilososami.photorender.PublicationTest
 java -cp "$classes" com.samilososami.photorender.SelectionTest
 java -cp "$classes" com.samilososami.photorender.SourceAndLifecycleTest
@@ -11,3 +11,4 @@ java -cp "$classes" com.samilososami.photorender.WorkspaceRescueTest
 java -cp "$classes" com.samilososami.photorender.ModelAndFrameUiTest
 
 java -cp "$classes" com.samilososami.photorender.ImportRevisionTest
+java -cp "$classes" com.samilososami.photorender.ResultMetadataTest
