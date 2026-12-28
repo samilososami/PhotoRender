@@ -18,13 +18,43 @@ final class ReconScene {
   }
 
   static int depthSupport(String source) {
-    // Silence is not a sensor measurement. Only explicit provenance may
-    // authorize independent raw/physical/reference depth support.
-    return "arcore-raw".equals(source)
-            || "physical".equals(source)
-            || "synthetic-reference".equals(source)
+    // ARCore Raw Depth, like automatic depth, is an estimate even when fresh
+    // and high confidence. It may be calculated without a hardware sensor.
+    // Only controlled reference data have independent measurement privileges.
+    return "physical".equals(source) || "synthetic-reference".equals(source)
         ? SENSOR
         : SMOOTHED;
+  }
+
+  /** Retained input-depth subdivisions, not stereo/neural observations. */
+  static final class DepthCounts {
+    int raw, smoothed, unlabeled, physical, synthetic;
+
+    int estimated() {
+      return raw + smoothed;
+    }
+
+    int measured() {
+      return physical + synthetic;
+    }
+  }
+
+  static DepthCounts depthCounts(List<View> views) {
+    DepthCounts out = new DepthCounts();
+    for (View v : views)
+      for (byte b : v.support) {
+        if (b == SENSOR) {
+          if ("physical".equals(v.depthSource)) out.physical++;
+          else if ("synthetic-reference".equals(v.depthSource)) out.synthetic++;
+        } else if (b == SMOOTHED) {
+          if ("arcore-raw".equals(v.depthSource)) out.raw++;
+          else {
+            out.smoothed++;
+            if (!"arcore-automatic".equals(v.depthSource)) out.unlabeled++;
+          }
+        }
+      }
+    return out;
   }
 
   /**
@@ -143,10 +173,13 @@ final class ReconScene {
       return n;
     }
 
-    double typicalDepth() {
+    double typicalDepth() { return typicalDepth(false); }
+
+    double typicalDepth(boolean independentSearch) {
       float[] a = new float[(n + 6) / 7 + 1];
       int m = 0;
-      for (int i = 0; i < n; i += 7) if (support[i] >= STEREO) a[m++] = z[i];
+      for (int i = 0; i < n; i += 7)
+        if (independentSearch ? independent(support[i]) : support[i] >= STEREO) a[m++] = z[i];
       if (m < 8 && featureDepth != null)
         for (int i = 0; i < n && m < a.length; i++)
           if (featureDepth[i] > 0) a[m++] = featureDepth[i];
@@ -199,7 +232,11 @@ final class ReconScene {
   }
 
   static List<View> neighbors(View a, List<View> all, int limit) {
-    final double typical = a.typicalDepth(), near = typical > .01 ? typical : (a.metric ? 1.5 : 2.);
+    return neighbors(a, all, limit, false);
+  }
+
+  static List<View> neighbors(View a, List<View> all, int limit, boolean independentSearch) {
+    final double typical = a.typicalDepth(independentSearch), near = typical > .01 ? typical : (a.metric ? 1.5 : 2.);
     ArrayList<View> out = new ArrayList<>();
     HashMap<View, Double> scores = new HashMap<>();
     double[] xyz = new double[3], uv = new double[3];

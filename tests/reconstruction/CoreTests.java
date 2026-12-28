@@ -212,13 +212,29 @@ public final class CoreTests {
         "estimated depth downweighted");
     expect(
         depthSupport("arcore-automatic") == SMOOTHED
-            && depthSupport("arcore-raw") == SENSOR
+            && depthSupport("arcore-raw") == SMOOTHED
             && depthSupport("physical") == SENSOR
             && depthSupport("synthetic-reference") == SENSOR
             && depthSupport("") == SMOOTHED
             && depthSupport(null) == SMOOTHED
             && depthSupport("unknown") == SMOOTHED,
-        "unlabeled or unknown depth cannot become independent evidence");
+        "ARCore raw and unlabeled or unknown depth cannot become independent evidence");
+    List<View> counted = new ArrayList<>();
+    String[] labels = {"arcore-raw", "arcore-automatic", "", "physical", "synthetic-reference"};
+    for (String label : labels) {
+      View v = plane(0, false);
+      v.depthSource = label;
+      Arrays.fill(v.support, (byte) 0);
+      v.support[0] = (byte) depthSupport(label);
+      v.support[1] = STEREO;
+      v.support[2] = NEURAL;
+      counted.add(v);
+    }
+    DepthCounts counts = depthCounts(counted);
+    expect(counts.estimated() == 3 && counts.raw == 1 && counts.smoothed == 2
+        && counts.unlabeled == 1 && counts.measured() == 2
+        && counts.physical == 1 && counts.synthetic == 1,
+        "retained depth partitions count raw exactly once and keep reference measurements separate");
     List<View> smooth = Arrays.asList(plane(-.06, false), plane(0, false), plane(.06, false));
     for (View v : smooth) Arrays.fill(v.support, (byte) SMOOTHED);
     stats = ReconScene.verify(smooth, () -> {});

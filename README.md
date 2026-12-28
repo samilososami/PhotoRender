@@ -18,7 +18,7 @@
 
 ## What PhotoRender does
 
-PhotoRender combines a guided camera capture workflow, tracked camera poses, measured depth where available, calibrated local neural depth and multi-view geometry. It reconstructs a **vertex-coloured triangular mesh**, rather than turning a single photograph into a spinning image.
+PhotoRender combines a guided camera capture workflow, tracked camera poses, confidence-rated ARCore depth estimates where available, calibrated local neural depth and multi-view geometry. It reconstructs a **vertex-coloured triangular mesh**, rather than turning a single photograph into a spinning image.
 
 - **Objects and spaces:** separate capture guidance for an orbit around a stationary subject or a walk through a room.
 - **Capture:** tracked camera positions when ARCore is available, overlap guidance, sharpness indicators and a photo-only fallback. Import existing photos from Android's system picker.
@@ -39,7 +39,7 @@ No subscription, credits or account. The application does not upload your images
 
 ## How reconstruction works
 
-The camera captures RGB, lens intrinsics and, when possible, ARCore's calibrated camera poses and aligned depth. Multiple views are projected into a shared coordinate frame. A TSDF (truncated signed distance field) fuses supported depth measurements and extracts a coloured triangular surface. MiDaS v2.1 Mobile estimates inverse depth on the device; inferred values are used only when calibrated against independent observations and checked across views. With photos only, the experimental structure-from-motion path estimates camera motion using image features and multi-view evidence. The app rejects insufficient evidence rather than inventing a model.
+The camera captures RGB, lens intrinsics and, when possible, ARCore's calibrated camera poses and aligned depth. Multiple views are projected into a shared coordinate frame. A TSDF (truncated signed distance field) fuses supported depth observations and extracts a coloured triangular surface. MiDaS v2.1 Mobile estimates inverse depth on the device; inferred values are used only when calibrated against independent observations and checked across views. With photos only, the experimental structure-from-motion path estimates camera motion using image features and multi-view evidence. The app rejects insufficient evidence rather than inventing a model.
 
 [Google ARCore Depth API](https://developers.google.com/ar/develop/depth) · [ARCore supported devices](https://developers.google.com/ar/devices/) · [Intel MiDaS mobile release](https://github.com/isl-org/MiDaS/tree/master/mobile) · [OpenCV](https://opencv.org/)
 
@@ -47,7 +47,7 @@ The camera captures RGB, lens intrinsics and, when possible, ARCore's calibrated
 
 - This is an independent early release, not Polycam or KIRI Engine, and not a replacement for a calibrated industrial scanner.
 - Android 10+, 64-bit ARM or x86_64; OpenGL ES 3.0. ARCore and its Depth API are optional. Google lists the Galaxy S23 Ultra as Depth API compatible, but a rooted device, OS modifications or an unavailable Google Play Services for AR installation can prevent tracking. Setting up Google's AR services may require internet once; reconstruction itself is offline.
-- Camera-based depth is **estimated**, not physical LiDAR. AR measurements can drift. Untracked photo-only models use arbitrary scale; no reliable lengths can be inferred. Meshes can contain holes, noise and background; unseen surfaces cannot be recovered reliably. Very glossy, uniform or transparent objects can fail. The neural model cannot recover absent observations.
+- Both ARCore Raw and Automatic Depth are **estimated**, not physical LiDAR; Raw can be more accurate but does not require a hardware depth sensor. AR poses and depth can drift. Untracked photo-only models use arbitrary scale; no reliable lengths can be inferred. Meshes can contain holes, noise and background; unseen surfaces cannot be recovered reliably. Very glossy, uniform or transparent objects can fail. The neural model cannot recover absent observations.
 - Detail depends on capture coverage, device memory and scene complexity. Large rooms demand more compute and memory. Stop or use Balanced if the phone becomes hot. No promise of a specific frame rate or render time on a real device.
 - Examples and benchmark screenshots are explicitly **synthetic controlled fixtures**, not physical phone scan samples.
 

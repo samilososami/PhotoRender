@@ -12,7 +12,7 @@ final class ReconStereo {
   static double[] range(View a, List<View> nearby) {
     double[] samples = new double[a.n + 16];
     int n = 0;
-    for (int i = 0; i < a.n; i += 2) if (a.support[i] >= STEREO) samples[n++] = a.z[i];
+    for (int i = 0; i < a.n; i += 2) if (independent(a.support[i])) samples[n++] = a.z[i];
     if (a.featureDepth != null)
       for (float z : a.featureDepth) if (z > 0 && n < samples.length) samples[n++] = z;
     if (n >= 18) {
@@ -98,7 +98,8 @@ final class ReconStereo {
   }
 
   static int estimate(View a, List<View> all, boolean detail, Tick tick) throws Exception {
-    List<View> nearby = neighbors(a, all, 7);
+    // Estimated camera depth must not constrain the photographic matcher’s range or neighbours.
+    List<View> nearby = neighbors(a, all, 7, true);
     if (nearby.isEmpty()) return 0;
     double[] range = range(a, nearby);
     double low = 1 / range[1], high = 1 / range[0];

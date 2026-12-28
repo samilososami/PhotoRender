@@ -449,7 +449,7 @@ public final class Reconstruction {
           "No usable camera translation. Walk around the subject, not just turn the camera in"
               + " place.");
     ReconStereoChallenge.Result estimatedChallenge = new ReconStereoChallenge.Result();
-    if (tracked && ReconStereoChallenge.hasDenseEstimates(views)) {
+    if (tracked && ReconStereoChallenge.hasChallengeEstimates(views)) {
       note(progress, 28, "Cross-checking estimated depth against photographs");
       estimatedChallenge = ReconStereoChallenge.check(views, resources.reduced() ? 4 : 6, tick);
     }
@@ -626,29 +626,20 @@ public final class Reconstruction {
         tick.run();
       }
     }
-    int rawSamples = 0, physicalSamples = 0, syntheticSamples = 0, unknownDepthSamples = 0;
-    for (View v : views)
-      for (byte b : v.support) {
-        if (b == SENSOR) {
-          if ("arcore-raw".equals(v.depthSource)) rawSamples++;
-          else if ("physical".equals(v.depthSource)) physicalSamples++;
-          else if ("synthetic-reference".equals(v.depthSource)) syntheticSamples++;
-        } else if (b == SMOOTHED && !"arcore-automatic".equals(v.depthSource))
-          unknownDepthSamples++;
-      }
+    DepthCounts depthCounts = ReconScene.depthCounts(views);
     String method =
         tracked
             ? (obs[SENSOR] > 0
                 ? "Tracked RGB-D"
                 : obs[SMOOTHED] > 0 ? "Tracked estimated RGB-D" : "Tracked multi-view stereo")
             : "Photo-only structure from motion + stereo";
-    if (tracked && obs[SENSOR] > 0 && obs[SMOOTHED] > 0) method += " + smoothed depth";
+    if (tracked && obs[SENSOR] > 0 && obs[SMOOTHED] > 0) method += " + estimated depth";
     if (tracked && (obs[SENSOR] > 0 || obs[SMOOTHED] > 0) && obs[STEREO] > 0) method += " + stereo";
     if (obs[SMOOTHED] > 0)
       warnings.add(
-          "Smoothed or unlabeled depth is estimated; it contributes less fusion weight and"
+          "ARCore raw, automatic or unlabeled depth is estimated; it contributes less fusion weight and"
               + " cannot validate neural depth or fine colour independently.");
-    if (unknownDepthSamples > 0)
+    if (depthCounts.unlabeled > 0)
       warnings.add("Depth without recognized provenance was treated as estimated, not measured.");
     if (vol.neuralVoxels > 0)
       method += " + calibrated " + ("dav2".equals(modelKey) ? "Depth Anything V2" : "MiDaS");
@@ -679,14 +670,15 @@ public final class Reconstruction {
             .put("requestedQuality", requestedDetail ? "detail" : "balanced")
             .put("voxelSize", vol.vx)
             .put("volumeDimensions", new JSONArray().put(vol.nx).put(vol.ny).put(vol.nz))
-            .put("measuredDepthSamples", obs[SENSOR])
-            .put("rawDepthSamples", rawSamples)
-            .put("physicalDepthSamples", physicalSamples)
-            .put("syntheticReferenceDepthSamples", syntheticSamples)
-            .put("legacyOrPhysicalDepthSamples", physicalSamples)
-            .put("unlabeledEstimatedDepthSamples", unknownDepthSamples)
+            .put("measuredDepthSamples", depthCounts.measured())
+            .put("rawDepthSamples", depthCounts.raw)
+            .put("physicalDepthSamples", depthCounts.physical)
+            .put("syntheticReferenceDepthSamples", depthCounts.synthetic)
+            .put("legacyOrPhysicalDepthSamples", depthCounts.physical)
+            .put("unlabeledEstimatedDepthSamples", depthCounts.unlabeled)
             .put("unknownTrackingOriginFrames", unknownOrigin)
-            .put("smoothedDepthSamples", obs[SMOOTHED])
+            .put("estimatedDepthSamples", depthCounts.estimated())
+            .put("smoothedDepthSamples", depthCounts.smoothed)
             .put("estimatedDepthChallengeViews", estimatedChallenge.tested)
             .put("estimatedDepthChallengeVerifiedStereoSamples", estimatedChallenge.verified)
             .put("estimatedDepthChallengeConflictingViews", estimatedChallenge.conflictingViews)

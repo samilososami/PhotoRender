@@ -6,13 +6,13 @@ import java.io.IOException;
 import java.util.*;
 
 /**
- * Dense automatic depth is an estimate, even when adjacent maps agree. Check a bounded
+ * Camera depth is an estimate, even when adjacent maps agree. Check a bounded
  * selection against image parallax without letting the estimated maps choose the depth
  * interval or veto the independent stereo. This is a conservative rejection test, not
  * a universal accuracy check. No candidate pixels are fused or substituted.
  */
 final class ReconStereoChallenge {
-  static boolean dense(View a) {
+  static boolean challengeable(View a) {
     if (!a.metric) return false;
     int estimated = 0, measured = 0;
     for (byte kind : a.support) {
@@ -20,13 +20,14 @@ final class ReconStereoChallenge {
       else if (kind == SENSOR) measured++;
     }
     // Never change the measured-depth route. In ordinary captured frames the entire
-    // recorded map has one provenance. Sparse observations already trigger regular stereo.
-    return estimated >= a.n * .055 && measured == 0;
+    // recorded map has one provenance. Probe sparse footprints only when they
+    // could possibly satisfy the existing absolute contradiction count.
+    return estimated >= 64 && measured == 0;
   }
 
-  static boolean hasDenseEstimates(List<View> views) {
+  static boolean hasChallengeEstimates(List<View> views) {
     int count = 0;
-    for (View a : views) if (dense(a) && ++count >= 2) return true;
+    for (View a : views) if (challengeable(a) && ++count >= 2) return true;
     return false;
   }
 
@@ -62,23 +63,23 @@ final class ReconStereoChallenge {
 
   static Result evaluate(List<View> views, int limit, Tick tick) throws Exception {
     Result out = new Result();
-    ArrayList<View> dense = new ArrayList<>();
-    for (View a : views) if (dense(a)) dense.add(a);
-    if (dense.size() < 2) return out;
+    ArrayList<View> candidates = new ArrayList<>();
+    for (View a : views) if (challengeable(a)) candidates.add(a);
+    if (candidates.size() < 2) return out;
     int cap = Math.max(2, Math.min(6, limit));
     ArrayList<View> probes = new ArrayList<>(), selected = new ArrayList<>();
     Set<View> included = Collections.newSetFromMap(new IdentityHashMap<>());
     // Pair each spread probe with a nearby estimated view where possible. Therefore
     // a large orbit doesn't waste all probes on views with no mutual overlap.
-    for (int id : spread(dense.size())) {
+    for (int id : spread(candidates.size())) {
       tick.run();
-      View a = dense.get(id);
+      View a = candidates.get(id);
       if (!included.add(a)) continue;
       View probe = blank(a);
       selected.add(a);
       probes.add(probe);
       if (probes.size() >= cap) break;
-      for (View b : neighbors(probe, dense, 7)) {
+      for (View b : neighbors(probe, candidates, 7, true)) {
         if (!included.add(b)) continue;
         selected.add(b);
         probes.add(blank(b));
