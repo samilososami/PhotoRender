@@ -16,6 +16,7 @@ final class CaptureAdmission {
         existing.total+=added.total;
         existing.untracked+=added.untracked;
         existing.unreadable+=added.unreadable;
+        existing.unknownOrigin+=added.unknownOrigin;
         for(java.util.Map.Entry<String,Integer> pass:added.passes.entrySet())
             existing.passes.merge(pass.getKey(),pass.getValue(),Integer::sum);
         return new CaptureAdmission(existing);

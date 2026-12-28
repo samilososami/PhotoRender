@@ -22,7 +22,8 @@ public class CaptureAdmissionTest {
         expect(!admission(mixed).possible,"one tracked one untracked insufficient");
         mixed.tracked("a");expect(admission(mixed).possible&&mixed.allowed("tracked:a")&&mixed.allowed("photos"),"mixed count offers coherent two-view tracked source or all three photos");
         FrameSources legacy=new FrameSources();legacy.tracked(null);legacy.tracked(" ");
-        expect(admission(legacy).possible&&legacy.allowed("tracked:legacy"),"legacy sessions follow shared normalization");
+        expect(!admission(legacy).possible&&!legacy.allowed("tracked:legacy")&&legacy.unknownOrigin==2,"unknown origin cannot qualify a tracking pass");
+        legacy.tracked("legacy");expect(admission(legacy).possible&&legacy.allowed("photos")&&legacy.passes.isEmpty(),"three unknown-origin RGB views qualify for photo-only reconstruction");
         FrameSources invalid=new FrameSources();invalid.photo();invalid.unreadable=5;
         expect(!admission(invalid).possible&&admission(invalid).eligible==1,"unreadable/excluded views cannot inflate admission");
         System.out.println("PASS: "+n+" pass-aware capture admission assertions");

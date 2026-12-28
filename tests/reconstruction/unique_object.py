@@ -71,7 +71,7 @@ def main():
                 eye=ctr+[radius*np.sin(angle),.22+.16*ring+.018*np.sin(3*angle),radius*np.cos(angle)]
                 pose=look(eye,ctr+[0,.17,0]);stem=f"{count:05d}";dst=cal/"frames"/stem
                 kd=[F/2,F/2,(K[2]+.5)/2-.5,(K[3]+.5)/2-.5]
-                meta=dict(width=W,height=H,intrinsics=K,pose=pose.T.ravel().tolist(),depthWidth=W//2,depthHeight=H//2,
+                meta=dict(width=W,height=H,intrinsics=K,pose=pose.T.ravel().tolist(),sessionId="fixture-painted-vase",depthSource="synthetic-reference",depthWidth=W//2,depthHeight=H//2,
                           depthIntrinsics=kd,depthFile=stem+".depth",confidenceFile=stem+".conf")
                 subprocess.run([str(exe),str(mf),str(tf),str(base),str(W),str(H),str(tex.shape[1]),str(tex.shape[0]),"0"],
                                input=" ".join(map(str,[*pose.ravel(),*K])),text=True,check=True)

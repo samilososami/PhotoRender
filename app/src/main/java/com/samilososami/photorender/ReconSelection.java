@@ -6,7 +6,13 @@ import java.util.Map;
 /** Resolve a user-selected source without mixing coordinate origins or silently dropping RGB. */
 final class ReconSelection {
   static String sessionId(String value) {
-    return value == null || value.trim().isEmpty() ? "legacy" : value;
+    if (value == null) return null;
+    String id = value.trim();
+    // A missing label cannot establish a shared coordinate origin. Legacy was the
+    // old fallback label, not evidence that these poses came from the same pass.
+    return id.isEmpty() || id.equalsIgnoreCase("legacy") || id.equalsIgnoreCase("unknown")
+        ? null
+        : id;
   }
 
   static double[] poseForSource(String resolved, double[] savedPose) {
@@ -23,7 +29,7 @@ final class ReconSelection {
     }
     if (requested.startsWith("tracked:")) {
       String session = requested.substring("tracked:".length());
-      if (session.isEmpty() || groups.getOrDefault(session, 0) < 2)
+      if (sessionId(session) == null || groups.getOrDefault(session, 0) < 2)
         throw new IOException(
             "The chosen tracking session has fewer than two calibrated views. Choose another source"
                 + " or capture more overlapping views.");

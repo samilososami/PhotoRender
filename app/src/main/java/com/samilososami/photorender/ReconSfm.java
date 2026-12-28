@@ -444,38 +444,61 @@ final class ReconSfm implements AutoCloseable {
       }
       if (regs.size() == before) break;
     }
-    // A 2-view point alone is not independent confirmation that a third camera belongs to
-    // this map. Verify each final camera using distinct landmarks observed in >=3 frames.
-    IdentityHashMap<double[], Integer> tracks = new IdentityHashMap<>();
-    for (int id : regs) {
-      F f = frames.get(id);
-      Set<double[]> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-      for (int j = 0; j < f.map.length; j++) {
-        double[] pos = f.map[j];
-        if (pos != null && residual(f, j, pos) <= 2.65 && seen.add(pos))
-          tracks.put(pos, tracks.getOrDefault(pos, 0) + 1);
+    return verifyRegistered(frames, regs, tick);
+  }
+
+  /**
+   * Close the registration gate over the surviving cameras. A rejected camera must not count
+   * as a third observation or authorize sparse depth in the retained model.
+   */
+  static int verifyRegistered(List<F> frames, List<Integer> regs, Tick tick) throws Exception {
+    int n = frames.size();
+    ArrayList<Integer> verified = new ArrayList<>(regs);
+    ArrayList<Pair> supports = new ArrayList<>();
+    while (true) {
+      // All decisions in a pass see the same immutable set of provisional cameras.
+      IdentityHashMap<double[], Integer> tracks = new IdentityHashMap<>();
+      for (int id : verified) {
+        tick.run();
+        F f = frames.get(id);
+        Set<double[]> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (int j = 0; j < f.map.length; j++) {
+          double[] pos = f.map[j];
+          if (pos != null && residual(f, j, pos) <= 2.65 && seen.add(pos))
+            tracks.put(pos, tracks.getOrDefault(pos, 0) + 1);
+        }
       }
-    }
-    ArrayList<Integer> verified = new ArrayList<>();
-    for (int id : regs) {
-      F f = frames.get(id);
-      Pair shared = new Pair(f.map.length);
-      Set<double[]> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-      for (int j = 0; j < f.map.length; j++) {
-        double[] pos = f.map[j];
-        if (pos == null
-            || tracks.getOrDefault(pos, 0) < 3
-            || !seen.add(pos)
-            || residual(f, j, pos) > 2.65) continue;
-        shared.a[shared.n++] = j;
+      ArrayList<Integer> next = new ArrayList<>();
+      supports.clear();
+      for (int id : verified) {
+        tick.run();
+        F f = frames.get(id);
+        Pair shared = new Pair(f.map.length);
+        Set<double[]> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (int j = 0; j < f.map.length; j++) {
+          double[] pos = f.map[j];
+          if (pos == null
+              || tracks.getOrDefault(pos, 0) < 3
+              || !seen.add(pos)
+              || residual(f, j, pos) > 2.65) continue;
+          shared.a[shared.n++] = j;
+        }
+        if (shared.n >= 12 && occupied(f, shared) >= 3) {
+          next.add(id);
+          supports.add(shared);
+        }
       }
-      if (shared.n >= 12 && occupied(f, shared) >= 3) {
-        verified.add(id);
-        for (int j = 0; j < shared.n; j++) f.v.feature(f.map[shared.a[j]]);
-      } else {
-        f.v.r = null;
-        f.v.c = null;
-      }
+      // Every nonterminal pass strictly shrinks the set; no more than regs.size()+1 passes.
+      if (next.size() == verified.size()) break;
+      HashSet<Integer> keep = new HashSet<>(next);
+      for (int id : verified)
+        if (!keep.contains(id)) {
+          F f = frames.get(id);
+          f.v.r = null;
+          f.v.c = null;
+          f.v.featureDepth = null;
+        }
+      verified = next;
     }
     int need = requiredPhotoViews(n);
     if (verified.size() < need)
@@ -489,6 +512,12 @@ final class ReconSfm implements AutoCloseable {
               + " needed). Repeated patterns, blank surfaces and little overlap can look like the"
               + " wrong viewpoint. Use tracked capture or add views of distinct, stationary"
               + " details.");
+    for (int i = 0; i < verified.size(); i++) {
+      tick.run();
+      F f = frames.get(verified.get(i));
+      Pair shared = supports.get(i);
+      for (int j = 0; j < shared.n; j++) f.v.feature(f.map[shared.a[j]]);
+    }
     return verified.size();
   }
 

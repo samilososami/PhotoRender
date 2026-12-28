@@ -80,3 +80,14 @@ For exact Euclidean distances at the same finite vertex/surface queries, run `py
 After preparing the TUM fixture, `python3 tests/mixed_sources.py` creates four local test projects with the same 27 photographs: 20 from a single calibrated tracking origin and seven ordinary RGB views. `mixed-tum-auto` must reject the unresolved choice. `mixed-tum-missing` must reject a nonexistent origin. `mixed-tum-tracked` can use only its 20 calibrated views; the seven others are disclosed as unselected. `mixed-tum-photos` must intentionally discard every saved pose and depth map, use only image evidence and report relative units (or reject insufficient registration). Run each with the isolated Android instrumentation script; never use the synthetic fixture injector against a physical phone.
 
 `python3 tests/depth_provenance.py` creates two otherwise identical calibrated synthetic pottery fixtures labelled raw and automatic estimated depth. They are **provenance controls**, not physical ARCore recordings. The instrumented engine must separately report raw versus smoothed samples; smooth-only input must not count as independent neural witnesses, and measured count must be zero for that case.
+
+
+### Explicit provenance controls
+
+For fixtures generated with an older checkout, `python3 tests/explicit_provenance.py` creates **new** local copies of the known procedural/TUM fixtures with their explicitly justified tracking origin and depth source labels. The original fixture folders and previous test outputs are untouched. This is a QA-only fixture conversion, not a way to infer an unknown origin or upgrade unlabeled depth in user projects. Current generators write the explicit labels directly.
+
+- `explicit-unknown-origin`: recorded poses lack a tracking ID, and the requested `tracked:legacy` source must be rejected.
+- `explicit-unknown-origin-auto`: the textured synthetic object has recorded poses and depth but no origin ID. Auto must use only RGB relative geometry or safely reject if registration fails; measured depth must remain zero in any result.
+- `explicit-unknown-depth`: same calibrated synthetic source as the explicit smooth-depth control, but with missing depth provenance. Only estimated support may survive. It must not be counted as measured or independently corroborate neural detail.
+
+Test these with the isolated Android fixture runner. The labels of the generated/physical references are known from their input provenance, not inferred from metadata shape.

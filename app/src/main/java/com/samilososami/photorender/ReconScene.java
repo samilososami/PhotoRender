@@ -18,7 +18,11 @@ final class ReconScene {
   }
 
   static int depthSupport(String source) {
-    return source.isEmpty() || "arcore-raw".equals(source) || "physical".equals(source)
+    // Silence is not a sensor measurement. Only explicit provenance may
+    // authorize independent raw/physical/reference depth support.
+    return "arcore-raw".equals(source)
+            || "physical".equals(source)
+            || "synthetic-reference".equals(source)
         ? SENSOR
         : SMOOTHED;
   }

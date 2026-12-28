@@ -25,7 +25,7 @@ PhotoRender combines a guided camera capture workflow, tracked camera poses, mea
 - **Reconstruct locally:** choose Balanced or Detail. Detail can refine vertex colour from higher-resolution source images when independent held-out observations support the improvement. The foreground job can continue when you leave the app; monitor progress and cancel through the app or notification. Android may still stop a foreground process under resource pressure.
 - **Inspect:** orbit, zoom and pan the actual geometry, switch between surface, points and wire, inspect front/right/top orthographic views and estimated scale. Non-destructively trim unwanted background with adjustable bounds; export the trimmed copy without altering the original.
 - **Export:** PLY with vertex colours or self-contained GLB with mesh and vertex colours, through Android's file picker. Open in Blender, or other software supporting these formats.
-- **Organise:** named private scan projects, source-frame review, retain photos after a failed or cancelled reconstruction, and remove projects when you choose.
+- **Organise:** named private scan projects, reversible source-frame selection and direct frame navigation in large drafts. Prior models and source photos survive failed or cancelled reconstruction; a damaged workspace can be recovered as a separate draft or its stored PLY exported.
 
 No subscription, credits or account. The application does not upload your images, geometry or conversations to a server.
 

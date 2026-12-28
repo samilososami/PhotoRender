@@ -62,8 +62,14 @@ public class SourceAndLifecycleTest {
     tracked.tracked(null);
     tracked.tracked("");
     check(
-        tracked.allowed("auto") && tracked.allowed("tracked:legacy"),
-        "single legacy tracking session automatic");
+        !tracked.possible() && !tracked.allowed("auto") && !tracked.allowed("tracked:legacy")
+            && tracked.unknownOrigin == 2 && tracked.trackedCount() == 0,
+        "unlabeled tracking origins do not form a coherent pass");
+    tracked.tracked("legacy");
+    check(
+        tracked.allowed("auto") && tracked.allowed("photos") && tracked.unknownOrigin == 3
+            && tracked.passes.isEmpty() && tracked.choices().get(0).source.equals("photos"),
+        "three unknown-origin photos qualify only for relative RGB");
     FrameSources invalid = new FrameSources();
     invalid.unreadable = 5;
     invalid.photo();

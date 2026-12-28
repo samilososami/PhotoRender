@@ -254,16 +254,10 @@ public final class ViewerActivity extends Activity {
                     };
                 if ("glb".equals(format))
                   ViewerExport.glb(
-                      selected,
-                      raw,
-                      progress,
-                      result.has("metric") ? result.optBoolean("metric") : null);
+                      selected, raw, progress, ModelFacts.metric(result.opt("metric")));
                 else if ("ply".equals(format) && trimmed)
                   ViewerExport.ply(
-                      selected,
-                      raw,
-                      progress,
-                      result.has("metric") ? result.optBoolean("metric") : null);
+                      selected, raw, progress, ModelFacts.metric(result.opt("metric")));
                 else if (original != null) {
                   try (InputStream in = new BufferedInputStream(new FileInputStream(original))) {
                     ViewerExport.copy(in, raw, modelSize, progress);
@@ -982,9 +976,10 @@ public final class ViewerActivity extends Activity {
     }
     JSONObject r = state.result;
     ViewerMesh m = state.active != null && state.active.vertices() > 0 ? state.active : state.mesh;
-    boolean metric = r.optBoolean("metric", false);
+    Boolean recordedScale = ModelFacts.metric(r.opt("metric"));
+    boolean metric = Boolean.TRUE.equals(recordedScale);
     String scale =
-        r.has("metric")
+        recordedScale != null
             ? (metric
                 ? "Metric estimate (metres). Not survey-grade."
                 : "Relative units. Set a known reference length in Blender before measuring.")
@@ -1062,10 +1057,13 @@ public final class ViewerActivity extends Activity {
             : "Trimmed coloured geometry · ASCII format",
         "ply");
     space(l, 12);
+    Boolean recorded = ModelFacts.metric(state.result.opt("metric"));
     String scale =
-        state.result.optBoolean("metric", false)
-            ? "Estimated metric scale. Not for precision measurement."
-            : "Scale is not absolute. Set a reference length before measuring.";
+        recorded == null
+            ? "Scale was not recorded. Do not use for measurement."
+            : recorded
+                ? "Estimated metric scale. Not for precision measurement."
+                : "Scale is not absolute. Set a reference length before measuring.";
     l.addView(label(scale, 13, MUTED, false));
     space(l, 8);
     TextView cancel = label("Cancel", 14, IVORY, true);

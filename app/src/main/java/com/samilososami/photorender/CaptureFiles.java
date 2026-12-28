@@ -90,10 +90,11 @@ final class CaptureFiles {
             ProjectStore.FrameRecord record=ProjectStore.frameRecord(f);
             if(!record.readable)eligible.invalid(included);
             else if(record.tracked)eligible.tracked(record.session,stem,included);
+            else if(record.unknownOrigin)eligible.unknownOrigin(included);
             else eligible.photo(included);
             JSONObject m=record.data;
             if(m==null)continue;
-            if(m.has("pose"))tracked++;
+            if(record.tracked)tracked++;
             if(reference==null||index>reference.index)
                 reference=new Ref(index,m.optInt("displayRotationDegrees",-1),jpg,
                     m.optInt("width",0),m.optInt("height",0),
@@ -147,7 +148,9 @@ final class CaptureFiles {
             if(s.depth!=null)Files.move(dtmp.toPath(),dep.toPath(),StandardCopyOption.ATOMIC_MOVE);
             if(s.confidence!=null)Files.move(ctmp.toPath(),conf.toPath(),StandardCopyOption.ATOMIC_MOVE);
             Files.move(mtmp.toPath(),meta.toPath(),StandardCopyOption.ATOMIC_MOVE);
-            committed=true;reference=new Ref(maxIndex,s.rotation,jpg,s.w,s.h,s.pose==null&&SelectedFrames.used(meta,exclusions),s.cameraId);count++;if(s.pose!=null)tracked++;
+            committed=true;
+            ProjectStore.captureFrameCommitted(scan);
+            reference=new Ref(maxIndex,s.rotation,jpg,s.w,s.h,s.pose==null&&SelectedFrames.used(meta,exclusions),s.cameraId);count++;if(s.pose!=null)tracked++;
             // Reuse the exact project inventory validation for each committed, non-excluded frame.
             if(SelectedFrames.used(meta,exclusions)){
                 FrameSources added=ProjectStore.inventory(new File[]{meta});

@@ -154,8 +154,12 @@ public final class CoreTests {
     expect(
         depthSupport("arcore-automatic") == SMOOTHED
             && depthSupport("arcore-raw") == SENSOR
-            && depthSupport("") == SENSOR,
-        "recorded depth source mapping");
+            && depthSupport("physical") == SENSOR
+            && depthSupport("synthetic-reference") == SENSOR
+            && depthSupport("") == SMOOTHED
+            && depthSupport(null) == SMOOTHED
+            && depthSupport("unknown") == SMOOTHED,
+        "unlabeled or unknown depth cannot become independent evidence");
     List<View> smooth = Arrays.asList(plane(-.06, false), plane(0, false), plane(.06, false));
     for (View v : smooth) Arrays.fill(v.support, (byte) SMOOTHED);
     stats = ReconScene.verify(smooth, () -> {});
@@ -338,10 +342,11 @@ public final class CoreTests {
         ReconSelection.poseForSource(tracked, originalPose) == originalPose,
         "explicit tracked preserves its saved pose");
     expect(
-        "legacy".equals(ReconSelection.sessionId("  "))
-            && "legacy".equals(ReconSelection.sessionId(null))
+        ReconSelection.sessionId("  ") == null
+            && ReconSelection.sessionId(null) == null
+            && ReconSelection.sessionId("legacy") == null
             && "A".equals(ReconSelection.sessionId("A")),
-        "source inventory normalizes blank sessions consistently");
+        "source inventory never invents a shared origin for unlabeled poses");
 
     expect(
         "tracked:A".equals(ReconSelection.resolve("tracked:A", 32, 30, groups)),

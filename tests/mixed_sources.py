@@ -30,6 +30,7 @@ def main():
             shutil.copyfile(jpg, folder / jpg.name)
             if n < 20:
                 info['sessionId'] = 'pass-a'
+                info['depthSource'] = 'physical'
                 for field in ('depthFile', 'confidenceFile'):
                     if field in info:
                         shutil.copyfile(source / 'frames' / info[field], folder / info[field])

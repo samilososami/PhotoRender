@@ -34,7 +34,7 @@ public class MainActivity extends Activity {
   static final int HOME = 0, NEW = 1, PROJECT = 2, GUIDE = 3, FRAMES = 4, DAMAGED = 5;
   private int page = HOME, guideReturn = HOME, frameIndex = 0;
   private boolean exampleOpening = false;
-  private String pendingSource, pendingRenderDir, pendingDamagedPly;
+  private String pendingSource, pendingRenderDir, pendingDamagedPly, pendingCaptureDir;
   private String pendingInventoryKey = "", inventoryKey = "";
   private FrameSources inventory;
   private static final ExecutorService INVENTORY = Executors.newSingleThreadExecutor();
@@ -98,6 +98,7 @@ public class MainActivity extends Activity {
       pendingSource = b.getString("pendingSource");
       pendingRenderDir = b.getString("pendingRenderDir");
       pendingDamagedPly = b.getString("pendingDamagedPly");
+      pendingCaptureDir = b.getString("pendingCaptureDir");
       String path = b.getString(DIR);
       if (path != null)
         try {
@@ -165,6 +166,7 @@ public class MainActivity extends Activity {
     b.putString("pendingSource", pendingSource);
     b.putString("pendingRenderDir", pendingRenderDir);
     b.putString("pendingDamagedPly", pendingDamagedPly);
+    b.putString("pendingCaptureDir", pendingCaptureDir);
     if (scan != null) b.putString(DIR, scan.getPath());
   }
 
@@ -1041,7 +1043,8 @@ public class MainActivity extends Activity {
         String.format(Locale.ROOT, "%03d / %03d", frameIndex + 1, frames.length));
     space(body, 8);
     title("Source frame");
-    space(body, 15);
+    body.addView(plain("Go to frame…", () -> goToFrameDialog(frames.length)), lp(-1, -2));
+    space(body, 7);
     ImageView image = new ImageView(this);
     image.setScaleType(ImageView.ScaleType.FIT_CENTER);
     image.setBackgroundColor(0xff080b0b);
@@ -1112,9 +1115,11 @@ public class MainActivity extends Activity {
             ? "Unreadable frame metadata"
             : record.tracked
                 ? (j.has("depthFile") ? "Tracked camera + depth" : "Tracked camera pose")
-                : (j.has("pose")
-                    ? "Photo only · recorded tracking unusable"
-                    : "Photo only · no measured pose");
+                : (record.unknownOrigin
+                    ? "Photo only · tracking origin unknown"
+                    : j.has("pose")
+                        ? "Photo only · recorded tracking unusable"
+                        : "Photo only · no measured pose");
     body.addView(text(geometric, 18, record.readable ? WHITE : ALERT, heavy));
     space(body, 6);
     if (record.readable) {
@@ -1124,13 +1129,19 @@ public class MainActivity extends Activity {
         desc(body, pass == null ? "Checking tracking pass…" : pass.identity());
         space(body, 4);
       }
+      if (record.unknownOrigin) {
+        desc(
+            body,
+            "Saved pose lacks a verified capture origin. Only RGB may be used; no measured scale.");
+        space(body, 4);
+      }
       desc(
           body,
           j.optInt("width")
               + " × "
               + j.optInt("height")
               + " source pixels"
-              + (j.has("depthWidth")
+              + (record.tracked && j.has("depthWidth")
                   ? "  ·  "
                       + j.optInt("depthWidth")
                       + " × "
@@ -1170,6 +1181,51 @@ public class MainActivity extends Activity {
       space(body, 8);
       desc(body, "Skip blurry or unrelated views without deleting the original photo.");
     } else desc(body, "Selection is locked while this project is processing.");
+  }
+
+  private void goToFrameDialog(int count) {
+    File selectedProject = scan;
+    LinearLayout layout = col();
+    pad(layout, 22, 6, 22, 6);
+    desc(layout, "Enter a frame number from 1 to " + count + ".");
+    space(layout, 10);
+    EditText number = new EditText(this);
+    number.setSingleLine(true);
+    number.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+    number.setFilters(new InputFilter[] {new InputFilter.LengthFilter(12)});
+    number.setHint("1–" + count);
+    number.setContentDescription("Frame number");
+    number.setText(Integer.toString(frameIndex + 1));
+    number.setSelectAllOnFocus(true);
+    layout.addView(number, lp(-1, -2));
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("Go to frame")
+            .setView(layout)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Go", null)
+            .create();
+    dialog.setOnShowListener(
+        x ->
+            dialog
+                .getButton(-1)
+                .setOnClickListener(
+                    v -> {
+                      if (!selectedProject.equals(scan)) {
+                        dialog.dismiss();
+                        return;
+                      }
+                      int length = ProjectStore.frames(scan).length;
+                      int target = FrameNavigation.index(number.getText().toString(), length);
+                      if (target < 0) {
+                        number.setError("Enter a whole number from 1 to " + length + ".");
+                        return;
+                      }
+                      dialog.dismiss();
+                      frameIndex = target;
+                      go(FRAMES);
+                    }));
+    dialog.show();
   }
 
   private void form() {
@@ -1329,9 +1385,15 @@ public class MainActivity extends Activity {
           new Intent(this, CaptureActivity.class)
               .putExtra(DIR, scan.getPath())
               .putExtra("mode", j.optString("mode", "object"));
-      int count = ProjectStore.frames(scan).length;
-      ProjectStore.patch(scan, "captureBaseline", count);
-      startActivityForResult(i, CAPTURE);
+      ProjectStore.beginCapture(scan);
+      pendingCaptureDir = scan.getPath();
+      try {
+        startActivityForResult(i, CAPTURE);
+      } catch (Exception failed) {
+        pendingCaptureDir = null;
+        ProjectStore.finishCapture(scan);
+        throw failed;
+      }
     } catch (Exception e) {
       alert("Couldn’t open camera", ProjectStore.message(e));
     }
@@ -1374,27 +1436,23 @@ public class MainActivity extends Activity {
         saveDamagedPly(path, i.getData());
       return;
     }
-    if (scan == null) return;
     if (request == CAPTURE) {
-      try {
-        JSONObject j = ProjectStore.read(scan);
-        int count = ProjectStore.frames(scan).length, before = j.optInt("captureBaseline", count);
-        if (count > before)
-          ProjectStore.patch(
-              scan,
-              "status",
-              "draft",
-              "stage",
-              (count - before) + " new frame" + (count - before == 1 ? "" : "s") + " saved.",
-              "captureBaseline",
-              null);
-        else ProjectStore.patch(scan, "captureBaseline", null);
-      } catch (Exception ignored) {
-      }
-      page = PROJECT;
+      String path = pendingCaptureDir;
+      pendingCaptureDir = null;
+      if (path == null && i != null) path = i.getStringExtra(DIR);
+      if (path != null)
+        try {
+          File captured = ProjectStore.checked(this, path);
+          ProjectStore.finishCapture(captured);
+          scan = captured;
+          page = PROJECT;
+        } catch (Exception e) {
+          alert("Couldn’t update capture record", ProjectStore.message(e));
+        }
       draw(false);
       return;
     }
+    if (scan == null) return;
     if (request == PICK && result == RESULT_OK && i != null) {
       LinkedHashSet<Uri> read = new LinkedHashSet<>();
       ClipData clip = i.getClipData();
@@ -1533,16 +1591,23 @@ public class MainActivity extends Activity {
                   new String(
                       Files.readAllBytes(new File(scan, "result.json").toPath()),
                       StandardCharsets.UTF_8));
-          String unit = r.optBoolean("metric") ? "Metric estimate" : "Relative scale";
-          String count =
-              java.text.NumberFormat.getIntegerInstance(Locale.ENGLISH).format(r.optInt("vertices"))
-                  + " points";
-          String faces =
-              java.text.NumberFormat.getIntegerInstance(Locale.ENGLISH).format(r.optInt("faces"))
-                  + " faces";
+          String unit = ModelFacts.scale(r.opt("metric"));
+          Integer vertices = ModelFacts.count(r.opt("vertices")),
+              faces = ModelFacts.count(r.opt("faces"));
           section("MODEL", unit.toUpperCase(Locale.ENGLISH));
           space(body, 7);
-          body.addView(text(count + "  ·  " + faces, 18, WHITE, heavy));
+          if (vertices != null && faces != null) {
+            String count =
+                java.text.NumberFormat.getIntegerInstance(Locale.ENGLISH).format(vertices)
+                    + " points";
+            String faceCount =
+                java.text.NumberFormat.getIntegerInstance(Locale.ENGLISH).format(faces) + " faces";
+            body.addView(text(count + "  ·  " + faceCount, 18, WHITE, heavy));
+          } else {
+            body.addView(text("Geometry counts not recorded", 18, WHITE, heavy));
+            space(body, 5);
+            desc(body, "Open the stored model to inspect its actual geometry counts.");
+          }
           space(body, 6);
           String method = r.optString("method", "");
           if (!method.isEmpty()) desc(body, method);
@@ -1553,6 +1618,11 @@ public class MainActivity extends Activity {
           }
           modelNotes = r.optJSONArray("warnings");
         } catch (Exception ignored) {
+          section("MODEL", "UNKNOWN SCALE");
+          space(body, 7);
+          body.addView(text("Geometry counts not recorded", 18, WHITE, heavy));
+          space(body, 5);
+          desc(body, "Open the stored model to inspect its actual geometry counts.");
         }
         space(body, 12);
         body.addView(
@@ -1568,6 +1638,13 @@ public class MainActivity extends Activity {
           selected.length > 0
               ? inventoryFor(frames, ProjectStore.exclusions(j))
               : new FrameSources();
+      if (sources != null && sources.total > 0 && sources.trackedCount() == 0) {
+        desc(
+            body,
+            "Experimental photo-only reconstruction. Aim for 12–30 distinct, sharp, overlapping"
+                + " views; no absolute scale.");
+        space(body, 8);
+      }
       if (sources != null && sources.possible()) {
         body.addView(
             call(
@@ -1656,6 +1733,15 @@ public class MainActivity extends Activity {
               + sources.untracked
               + " photo-only views");
     } else if (sources.total > 0) desc(body, sources.total + " photo-only views · relative scale");
+    if (sources.unknownOrigin > 0) {
+      desc(
+          body,
+          sources.unknownOrigin
+              + " saved pose record"
+              + (sources.unknownOrigin == 1 ? " lacks" : "s lack")
+              + " a verified capture origin; treated as RGB photos, without saved poses or"
+              + " depth.");
+    }
     if (sources.unreadable > 0)
       desc(
           body,

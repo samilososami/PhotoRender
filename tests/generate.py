@@ -346,6 +346,8 @@ def make(kind, out, bin, N=40):
                 "height": H,
                 "intrinsics": K,
                 "pose": pose.T.ravel().tolist(),
+                "sessionId": "fixture-" + kind,
+                "depthSource": "synthetic-reference",
                 "depthWidth": W // 2,
                 "depthHeight": H // 2,
                 "depthIntrinsics": [
@@ -445,7 +447,7 @@ def variants(out):
             if name in ["pottery-photos", "reject-identical"]:
                 meta = {k: meta[k] for k in ["width", "height"]}
             elif name == "pottery-tracked-rgb":
-                meta = {k: meta[k] for k in ["width", "height", "intrinsics", "pose"]}
+                meta = {k: meta[k] for k in ["width", "height", "intrinsics", "pose", "sessionId"]}
             else:
                 pref.with_suffix(".depth").write_bytes(
                     bytes(meta["depthWidth"] * meta["depthHeight"] * 2)

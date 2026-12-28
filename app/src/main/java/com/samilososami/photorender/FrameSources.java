@@ -5,7 +5,7 @@ import java.util.*;
 /** Selected eligibility and a separate catalog of tracking passes recorded in the whole project. */
 final class FrameSources {
   static final String AUTO = "auto", PHOTOS = "photos", TRACKED = "tracked:";
-  int unreadable, untracked, total;
+  int unreadable, untracked, total, unknownOrigin;
   final LinkedHashMap<String, Integer> passes = new LinkedHashMap<>();
   private final LinkedHashMap<String, Pass> catalog = new LinkedHashMap<>();
 
@@ -35,6 +35,11 @@ final class FrameSources {
     }
   }
 
+  void unknownOrigin(boolean included) {
+    if (included) unknownOrigin++;
+    photo(included);
+  }
+
   void invalid(boolean included) {
     if (included) unreadable++;
   }
@@ -45,6 +50,10 @@ final class FrameSources {
 
   void tracked(String session, String frameId, boolean included) {
     String id = ReconSelection.sessionId(session);
+    if (id == null) {
+      unknownOrigin(included);
+      return;
+    }
     // The full inventory is visited in original frame order, even for excluded records.
     if (!catalog.containsKey(id)) catalog.put(id, new Pass(id, frameId, catalog.size() + 1));
     if (included) {

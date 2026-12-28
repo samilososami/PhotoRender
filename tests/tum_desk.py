@@ -111,6 +111,8 @@ def main():
             height=h,
             intrinsics=K,
             pose=mat.T.ravel().tolist(),
+            sessionId="fixture-tum-fr1-desk",
+            depthSource="physical",
             depthWidth=w,
             depthHeight=h,
             depthIntrinsics=K,

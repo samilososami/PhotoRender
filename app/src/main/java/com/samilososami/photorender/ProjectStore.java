@@ -252,7 +252,7 @@ final class ProjectStore {
     try {
       if (!WorkspaceRescue.hasSavedPly(d))
         throw new IOException("No stored PLY file is available.");
-      try (OutputStream out = c.getContentResolver().openOutputStream(uri, "w")) {
+      try (OutputStream out = c.getContentResolver().openOutputStream(uri, "wt")) {
         if (out == null) throw new IOException("Could not open the selected document.");
         WorkspaceRescue.copyStoredPly(root(c), d.getPath(), () -> damagedOperationAllowed(d), out);
       }
@@ -315,6 +315,69 @@ final class ProjectStore {
           "percent",
           0);
     }
+    if (j.has("captureBaseline")
+        && !PROCESS.equals(j.optString("captureProcess"))
+        && !d.equals(ReconstructionService.current)
+        && !d.equals(PhotoImport.current)) finishCapture(d);
+  }
+
+  static synchronized void beginCapture(File d) throws Exception {
+    // Resolve any abandoned checkpoint before recording a new one.
+    if (read(d).has("captureBaseline")) finishCapture(d);
+    File[] committed = frames(d);
+    patch(
+        d,
+        "captureBaseline",
+        committed.length,
+        "captureBaselineRevision",
+        FrameRevision.of(committed),
+        "captureProcess",
+        PROCESS);
+  }
+
+  static synchronized void finishCapture(File d) throws Exception {
+    JSONObject j = read(d);
+    if (!j.has("captureBaseline")) return;
+    File[] committed = frames(d);
+    int baseline = j.optInt("captureBaseline", committed.length);
+    boolean changed =
+        FrameRevision.changed(baseline, j.optString("captureBaselineRevision", ""), committed);
+    if (changed) {
+      int added = committed.length - baseline;
+      String stage =
+          added > 0
+              ? added + " new frame" + (added == 1 ? "" : "s") + " saved."
+              : "Saved source frames changed.";
+      if (hasModel(d)) stage += " Previous model retained.";
+      patch(
+          d,
+          "status",
+          "draft",
+          "stage",
+          stage,
+          "captureBaseline",
+          null,
+          "captureBaselineRevision",
+          null,
+          "captureProcess",
+          null);
+    } else
+      patch(d, "captureBaseline", null, "captureBaselineRevision", null, "captureProcess", null);
+  }
+
+  /**
+   * Optional after a durable JPEG+JSON commit; cold-start checkpoint still covers an interrupted
+   * metadata write.
+   */
+  static synchronized void captureFrameCommitted(File d) {
+    try {
+      JSONObject j = read(d);
+      if ("complete".equals(j.optString("status")) && !d.equals(ReconstructionService.current)) {
+        patch(d, "status", "draft", "stage", "New source frames saved. Previous model retained.");
+      }
+    } catch (Exception e) {
+      android.util.Log.w("PhotoRender", "Capture checkpoint will reconcile on return", e);
+    }
   }
 
   static Set<String> exclusions(JSONObject j) {
@@ -350,14 +413,15 @@ final class ProjectStore {
 
   static final class FrameRecord {
     final JSONObject data;
-    final boolean readable, tracked;
+    final boolean readable, tracked, unknownOrigin;
     final String session;
 
     FrameRecord(JSONObject data, boolean readable, boolean tracked) {
       this.data = data;
       this.readable = readable;
-      this.tracked = tracked;
-      session = tracked ? ReconSelection.sessionId(data.optString("sessionId", "legacy")) : null;
+      session = tracked ? ReconSelection.sessionId(data.optString("sessionId", "")) : null;
+      this.unknownOrigin = tracked && session == null;
+      this.tracked = tracked && session != null;
     }
   }
 
@@ -403,6 +467,7 @@ final class ProjectStore {
       }
       if (record.tracked)
         report.tracked(record.session, SelectedFrames.stem(meta.getName()), included);
+      else if (record.unknownOrigin) report.unknownOrigin(included);
       else report.photo(included);
     }
     return report;

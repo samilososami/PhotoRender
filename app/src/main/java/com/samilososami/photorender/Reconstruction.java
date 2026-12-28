@@ -304,7 +304,7 @@ public final class Reconstruction {
           resources.checkSafe();
         };
     ArrayList<String> warnings = new ArrayList<>();
-    int bad = 0;
+    int bad = 0, unknownOrigin = 0;
     if (detail && resources.small()) {
       detail = false;
       warnings.add("Balanced resolution was used to fit this phone's memory budget.");
@@ -336,13 +336,24 @@ public final class Reconstruction {
           untracked.add(m);
           continue;
         }
-        m.session = ReconSelection.sessionId(j.optString("sessionId", "legacy"));
+        m.session = ReconSelection.sessionId(j.optString("sessionId", ""));
+        if (m.session == null) {
+          m.pose = null;
+          untracked.add(m);
+          unknownOrigin++;
+          continue;
+        }
         groups.computeIfAbsent(m.session, k -> new ArrayList<>()).add(m);
       } catch (Exception e) {
         bad++;
       }
     }
     if (bad > 0) warnings.add(bad + " incomplete or invalid frame(s) were skipped.");
+    if (unknownOrigin > 0)
+      warnings.add(
+          unknownOrigin
+              + " saved pose(s) lacked an identifiable tracking origin. Their RGB photographs are"
+              + " available in photo-only mode; the saved poses and depth maps are ignored.");
     LinkedHashMap<String, Integer> groupCounts = new LinkedHashMap<>();
     for (Map.Entry<String, ArrayList<Meta>> e : groups.entrySet())
       groupCounts.put(e.getKey(), e.getValue().size());
@@ -609,13 +620,16 @@ public final class Reconstruction {
         tick.run();
       }
     }
-    int rawSamples = 0, legacySamples = 0;
+    int rawSamples = 0, physicalSamples = 0, syntheticSamples = 0, unknownDepthSamples = 0;
     for (View v : views)
-      for (byte b : v.support)
+      for (byte b : v.support) {
         if (b == SENSOR) {
           if ("arcore-raw".equals(v.depthSource)) rawSamples++;
-          else legacySamples++;
-        }
+          else if ("physical".equals(v.depthSource)) physicalSamples++;
+          else if ("synthetic-reference".equals(v.depthSource)) syntheticSamples++;
+        } else if (b == SMOOTHED && !"arcore-automatic".equals(v.depthSource))
+          unknownDepthSamples++;
+      }
     String method =
         tracked
             ? (obs[SENSOR] > 0
@@ -626,8 +640,10 @@ public final class Reconstruction {
     if (tracked && (obs[SENSOR] > 0 || obs[SMOOTHED] > 0) && obs[STEREO] > 0) method += " + stereo";
     if (obs[SMOOTHED] > 0)
       warnings.add(
-          "ARCore automatic depth is smoothed and estimated; it contributes less fusion weight and"
+          "Smoothed or unlabeled depth is estimated; it contributes less fusion weight and"
               + " cannot validate neural depth or fine colour independently.");
+    if (unknownDepthSamples > 0)
+      warnings.add("Depth without recognized provenance was treated as estimated, not measured.");
     if (vol.neuralVoxels > 0)
       method += " + calibrated " + ("dav2".equals(modelKey) ? "Depth Anything V2" : "MiDaS");
     method += " / TSDF";
@@ -659,7 +675,11 @@ public final class Reconstruction {
             .put("volumeDimensions", new JSONArray().put(vol.nx).put(vol.ny).put(vol.nz))
             .put("measuredDepthSamples", obs[SENSOR])
             .put("rawDepthSamples", rawSamples)
-            .put("legacyOrPhysicalDepthSamples", legacySamples)
+            .put("physicalDepthSamples", physicalSamples)
+            .put("syntheticReferenceDepthSamples", syntheticSamples)
+            .put("legacyOrPhysicalDepthSamples", physicalSamples)
+            .put("unlabeledEstimatedDepthSamples", unknownDepthSamples)
+            .put("unknownTrackingOriginFrames", unknownOrigin)
             .put("smoothedDepthSamples", obs[SMOOTHED])
             .put("verifiedStereoSamples", obs[STEREO])
             .put("verifiedNeuralSamples", obs[NEURAL])
